@@ -44,8 +44,11 @@ function TopBar() {
   const items = navFor(user);
   const cartLines = useLiveQuery(() => db.cart.toArray(), []);
   const cartCount = (cartLines ?? []).reduce((s, l) => s + l.quantity, 0);
-  const lowStock = useLiveQuery(() => db.products.where('stock').between(1, 5).toArray(), []);
-  const lowCount = (lowStock ?? []).length;
+  const products = useLiveQuery(() => db.products.toArray(), []);
+  const lowStock = (products ?? []).filter(
+    (p) => (p.stock ?? 0) > 0 && (p.stock ?? 0) <= (p.lowStockThreshold ?? 3),
+  );
+  const lowCount = lowStock.length;
   const [bellOpen, setBellOpen] = useState(false);
 
   return (
@@ -101,7 +104,7 @@ function TopBar() {
             </button>
             {bellOpen && lowStock && lowStock.length > 0 && (
               <div className="absolute right-0 mt-2 w-56 rounded-[20px] bg-white border border-[#F3F4F6] shadow-shell z-50">
-                <p className="px-4 py-2 text-[11px] font-bold text-ink uppercase tracking-wider">Low stock (≤5)</p>
+                <p className="px-4 py-2 text-[11px] font-bold text-ink uppercase tracking-wider">Low stock</p>
                 <div className="py-1">
                   {lowStock.map((p) => (
                     <button

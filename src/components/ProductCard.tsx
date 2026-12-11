@@ -22,7 +22,8 @@ export default function ProductCard({
 }) {
   const [err, setErr] = useState(false);
   const out = (product.stock ?? 0) <= 0;
-  const low = !out && (product.stock ?? 0) <= 5;
+  const threshold = product.lowStockThreshold ?? 3;
+  const low = !out && (product.stock ?? 0) <= threshold;
   const src = err ? placeholderSVG(product.name, product.specs) : productImageSrc(product);
   const pct =
     product.originalPrice > product.price
@@ -51,6 +52,11 @@ export default function ProductCard({
         {pct > 0 && (
           <span className="absolute left-2 top-2">
             <DiscountBadge pct={pct} />
+          </span>
+        )}
+        {low && !out && (
+          <span className="absolute right-2 top-2 inline-flex items-center gap-1 px-2 py-1 rounded-full bg-amber-100 text-[10px] font-bold text-amber-800 border border-amber-200">
+            Low
           </span>
         )}
         {out && (

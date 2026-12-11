@@ -97,7 +97,7 @@ export async function checkout(
       color: lines[i].selectedColor,
       quantity: lines[i].quantity,
       unitPrice: p.price,
-      unitCost: p.costPrice,
+      unitCost: p.costPrice ?? undefined,
       subtotal: Number(lt.toFixed(2)),
       imeis: [],
     });
