@@ -83,7 +83,7 @@ export interface OrderItem {
   subtotal: number;
 }
 
-export type OrderStatus = 'Completed' | 'Pending' | 'Refunded';
+export type OrderStatus = 'Completed' | 'Refunded';
 
 export interface Order {
   id?: number;

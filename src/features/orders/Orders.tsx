@@ -7,7 +7,7 @@ import { CategoryPill, EmptyState, SearchInput, StatusBadge } from '../../compon
 import { useAuth } from '../../store/AuthContext';
 import ReceiptModal from '../pos/ReceiptModal';
 
-const TABS = ['All Orders', 'Completed', 'Pending', 'Refunded'] as const;
+const TABS = ['All Orders', 'Completed', 'Refunded'] as const;
 
 export default function Orders() {
   const { user } = useAuth();
