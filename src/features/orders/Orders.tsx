@@ -1,10 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Eye, Printer } from 'lucide-react';
-import { db, type Order, type OrderStatus } from '../../lib/db';
+import { db, type LastReceipt, type Order, type OrderStatus } from '../../lib/db';
 import { money } from '../../lib/utils';
 import { CategoryPill, EmptyState, SearchInput, StatusBadge } from '../../components/ui';
 import { useAuth } from '../../store/AuthContext';
+import ReceiptModal from '../pos/ReceiptModal';
 
 const TABS = ['All Orders', 'Completed', 'Pending', 'Refunded'] as const;
 
@@ -13,6 +14,7 @@ export default function Orders() {
   const [tab, setTab] = useState<(typeof TABS)[number]>('All Orders');
   const [query, setQuery] = useState('');
   const [view, setView] = useState<Order | null>(null);
+  const [printReceipt, setPrintReceipt] = useState<LastReceipt | null>(null);
 
   const all = useLiveQuery(() => db.orders.orderBy('timestamp').reverse().toArray(), []);
   const scoped = useMemo(() => {
@@ -54,6 +56,37 @@ export default function Orders() {
       });
     });
   }
+
+  function orderToReceipt(o: Order): LastReceipt {
+    return {
+      orderNumber: o.orderNumber,
+      lines: o.items.map((i) => ({
+        productId: i.productId,
+        productName: i.productName,
+        quantity: i.quantity,
+        unitPrice: i.unitPrice,
+        discountPct: 0,
+        subtotal: i.subtotal,
+      })),
+      sub: o.subtotal,
+      disc: o.discount,
+      tax: Number((o.totalAmount - o.subtotal + o.discount).toFixed(2)),
+      total: o.totalAmount,
+      tendered: o.totalAmount,
+      change: 0,
+      pay: o.paymentMethod,
+      cashier: o.workerName,
+      ts: o.timestamp,
+    };
+  }
+
+  // Auto-print when a receipt is queued for printing (after it renders).
+  useEffect(() => {
+    if (printReceipt) {
+      const t = setTimeout(() => window.print(), 50);
+      return () => clearTimeout(t);
+    }
+  }, [printReceipt]);
 
   return (
     <div className="mx-auto max-w-6xl">
@@ -101,7 +134,11 @@ export default function Orders() {
                       <button onClick={() => setView(o)} title="View receipt" className="grid h-8 w-8 place-items-center rounded-full bg-[#F3F4F6] text-muted transition hover:bg-brand-50 hover:text-brand-600">
                         <Eye size={14} />
                       </button>
-                      <button onClick={() => window.print()} title="Print invoice" className="grid h-8 w-8 place-items-center rounded-full bg-[#F3F4F6] text-muted transition hover:bg-brand-50 hover:text-brand-600">
+                      <button
+                        onClick={() => setPrintReceipt(orderToReceipt(o))}
+                        title="Print invoice"
+                        className="grid h-8 w-8 place-items-center rounded-full bg-[#F3F4F6] text-muted transition hover:bg-brand-50 hover:text-brand-600"
+                      >
                         <Printer size={14} />
                       </button>
                       {user?.role === 'Manager' && o.status === 'Completed' && (
@@ -148,6 +185,8 @@ export default function Orders() {
           </div>
         </div>
       )}
+
+      <ReceiptModal receipt={printReceipt} onClose={() => setPrintReceipt(null)} />
     </div>
   );
 }

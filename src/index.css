@@ -28,3 +28,10 @@ body {
   background: #e5e7eb;
   border-radius: 9999px;
 }
+
+@media print {
+  @page { size: 80mm auto; margin: 0; }
+  body * { visibility: hidden !important; }
+  #thermal-receipt, #thermal-receipt * { visibility: visible !important; }
+  #thermal-receipt { position: absolute; left: 0; top: 0; width: 80mm; max-width: none; }
+}
