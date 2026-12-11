@@ -90,9 +90,15 @@ export async function ensureSeeded(): Promise<void> {
     });
   }
 
-  // 2. Product catalog — upsert by name so existing carts/orders/ids survive
-  //    and legacy USD prices are converted to GH₵ in place.
-  await ensureCatalog();
+  // 2. Product catalog — seed only on first install.
+  const catalogSeeded = await db.settings.where('key').equals('catalogSeeded').first();
+  if (!catalogSeeded) {
+    await ensureCatalog();
+    await db.settings.add({ key: 'catalogSeeded', value: '1' });
+  } else {
+    // Already seeded: only fill missing image blobs, never touch price/name/specs/category.
+    await upgradeMissingBlobs();
+  }
 
   // 3. Default promo + tax settings
   const promo = await db.settings.where('key').equals('promoPct').first();
@@ -116,24 +122,17 @@ async function ensureCatalog(): Promise<void> {
     const blob = blobs[i] ?? undefined;
     const existing = await db.products.where('name').equals(p.name).first();
     if (existing?.id != null) {
-      const base = {
-        brand: p.brand,
-        model: p.model,
-        specs: p.specs,
-        color: p.color,
-        price: p.price,
-        originalPrice: p.originalPrice,
-        category: p.category,
+      // Never overwrite price, name, specs, category, or stock — only image-related fields.
+      const imageOnly = {
         isPopular: p.isPopular,
         ramGb: p.ramGb,
         storageGb: p.storageGb,
         rating: p.rating,
         reviewCount: p.reviewCount,
-        // stock intentionally preserved — never overwrite real inventory levels
       };
       if (!p.imageUrl) {
         // Catalog says no photo (e.g. keypads): strip any wrong photo.
-        await db.products.update(existing.id, base);
+        await db.products.update(existing.id, imageOnly);
         await db.products
           .where('id')
           .equals(existing.id)
@@ -149,11 +148,11 @@ async function ensureCatalog(): Promise<void> {
         // Untouched by manager (or holding a retired audit photo): apply catalog photo.
         // Retired URLs always refetch so the corrected image replaces the bad blob.
         const fresh = RETIRED_IMAGE_URLS.includes(existing.imageUrl ?? '') ? blob : (existing.imageBlob ?? blob);
-        await db.products.update(existing.id, { ...base, imageUrl: p.imageUrl, imageBlob: fresh });
+        await db.products.update(existing.id, { ...imageOnly, imageUrl: p.imageUrl, imageBlob: fresh });
       } else {
         // Manager customized this photo in the Image Audit page: keep their URL,
         // only fill in a missing blob.
-        await db.products.update(existing.id, base);
+        await db.products.update(existing.id, imageOnly);
         if (!existing.imageBlob && blob) {
           await db.products.update(existing.id, { imageBlob: blob });
         }

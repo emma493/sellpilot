@@ -38,6 +38,14 @@ export interface Product {
   reviewCount?: number;
   /** Manager flag from the Image Audit page: this product's photo needs fixing. */
   imageFlag?: boolean;
+  /** What the shop paid for the unit (undefined = not yet set, not zero). */
+  costPrice?: number;
+  /** Default 3. Stock at/below this triggers the low-stock bell. */
+  lowStockThreshold?: number;
+  /** Hidden from the catalog; filter in JS, never indexed in IDB. */
+  isArchived?: boolean;
+  /** True for phones: each unit gets a unique IMEI. */
+  tracksImei?: boolean;
 }
 
 export interface CartLine {
@@ -80,7 +88,9 @@ export interface OrderItem {
   color: string;
   quantity: number;
   unitPrice: number;
+  unitCost?: number; // frozen at sale time
   subtotal: number;
+  imeis?: string[]; // frozen at sale time, one per unit when tracksImei
 }
 
 export type OrderStatus = 'Completed' | 'Refunded';
@@ -115,6 +125,30 @@ export interface WorkerLog {
   timestamp: string;
 }
 
+export interface StockMovement {
+  id?: number;
+  productId: number;
+  type: 'restock' | 'correction' | 'damaged' | 'sale' | 'refund';
+  delta: number; // positive = stock in, negative = stock out
+  before: number;
+  after: number;
+  note?: string;
+  orderNumber?: string;
+  userId: number;
+  userName: string;
+  timestamp: string;
+}
+
+export interface Serial {
+  id?: number;
+  imei: string;
+  productId: number;
+  status: 'in_stock' | 'sold';
+  orderNumber?: string;
+  addedAt: string;
+  soldAt?: string;
+}
+
 export interface Customer {
   id?: number;
   name: string;
@@ -140,6 +174,8 @@ class SellPilotDB extends Dexie {
   workerLogs!: Table<WorkerLog, number>;
   customers!: Table<Customer, number>;
   settings!: Table<Setting, number>;
+  stockMovements!: Table<StockMovement, number>;
+  serials!: Table<Serial, number>;
 
   constructor() {
     super('SellPilotDB');
@@ -245,7 +281,7 @@ class SellPilotDB extends Dexie {
         }
       });
 
-    // v4: refund audit fields (refundReason, refundedAt, refundedBy) on orders.
+    // v4: refund audit fields on orders + stock movement audit log + IMEI serials.
     this.version(4)
       .stores({
         users: '++id, &email, role, isActive, createdAt',
@@ -255,8 +291,11 @@ class SellPilotDB extends Dexie {
         workerLogs: '++id, workerId, timestamp, actionType',
         customers: '++id, name, phone',
         settings: '++id, &key',
+        stockMovements: '++id, productId, type, timestamp',
+        serials: '&imei, productId, status',
       })
       .upgrade(async (tx) => {
+        // Refund audit fields: backfill existing orders with undefined.
         const orders = await tx.table('orders').toArray();
         for (const o of orders) {
           await tx.table('orders').update(o.id!, {
@@ -264,6 +303,18 @@ class SellPilotDB extends Dexie {
             refundedAt: undefined,
             refundedBy: undefined,
           });
+        }
+
+        // Set lowStockThreshold = 3 and tracksImei = true for phone categories.
+        // costPrice is left undefined (unknown, not zero) until the manager sets it.
+        const products = await tx.table('products').toArray();
+        for (const p of products) {
+          const updates: Record<string, unknown> = {};
+          if (p.lowStockThreshold == null) updates.lowStockThreshold = 3;
+          if (p.tracksImei == null && p.category === 'Mobile') updates.tracksImei = true;
+          if (Object.keys(updates).length > 0) {
+            await tx.table('products').update(p.id!, updates);
+          }
         }
       });
   }
