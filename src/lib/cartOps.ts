@@ -125,8 +125,19 @@ export async function checkout(
   await db.transaction('rw', db.orders, db.products, db.cart, db.workerLogs, db.customers, async () => {
     // Match customers by phone (the real identity in a Ghanaian shop), not by name.
     const name = customerName && customerName.trim() ? customerName.trim() : undefined;
-    const normalizedPhone =
-      customerPhone && customerPhone.trim() ? normalizeGhPhone(customerPhone.trim()) : undefined;
+    const rawPhone = customerPhone && customerPhone.trim() ? customerPhone.trim() : undefined;
+
+    let normalizedPhone: string | undefined;
+
+    if (rawPhone) {
+      const normalized = normalizeGhPhone(rawPhone);
+      if (!normalized) {
+        toast.error('Invalid Ghana phone number. Use format like +233 24 123 4567.');
+        return { ok: false, error: 'Invalid phone number.' };
+      }
+      normalizedPhone = normalized;
+    }
+    // No phone given → walk-in, no customerId, no customer record created.
 
     if (normalizedPhone) {
       const existingCustomer = await db.customers
@@ -152,7 +163,6 @@ export async function checkout(
       }
       // Phone given but no name and no existing record → walk-in, no customerId.
     }
-    // No phone given → walk-in, no customerId, no customer record created.
 
     await db.orders.add({
       orderNumber,
@@ -160,7 +170,7 @@ export async function checkout(
       workerName,
       customerId,
       customerName: customerName || undefined,
-      customerPhone: customerPhone || undefined,
+      customerPhone: normalizedPhone || undefined,
       items,
       subtotal: Number(subtotal.toFixed(2)),
       discount,

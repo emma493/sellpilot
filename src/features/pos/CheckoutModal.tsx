@@ -1,5 +1,6 @@
+import { useState } from 'react';
 import { Banknote, CreditCard, ArrowLeftRight } from 'lucide-react';
-import { cn, money } from '../../lib/utils';
+import { cn, money, normalizeGhPhone } from '../../lib/utils';
 
 const METHODS = [
   { id: 'Cash', icon: Banknote },
@@ -38,6 +39,20 @@ export default function CheckoutModal({
   customerPhone,
   setCustomerPhone,
 }: CheckoutModalProps) {
+  const [phoneError, setPhoneError] = useState('');
+
+  function handlePhoneBlur() {
+    if (!customerPhone || !customerPhone.trim()) {
+      setPhoneError('');
+      return;
+    }
+    if (!normalizeGhPhone(customerPhone.trim())) {
+      setPhoneError('Invalid Ghana phone number. Use +233 24 123 4567.');
+    } else {
+      setPhoneError('');
+    }
+  }
+
   if (!open) return null;
   const change = Math.max(0, tendered - total);
   const quick = [total, Math.ceil(total), Math.ceil(total / 5) * 5, Math.ceil(total / 10) * 10];
@@ -112,9 +127,13 @@ export default function CheckoutModal({
             <input
               value={customerPhone || ''}
               onChange={(e) => setCustomerPhone(e.target.value)}
-              className="mt-1 block w-full rounded-2xl bg-[#F3F4F6] px-4 text-sm text-ink outline-none focus:ring-2 focus:ring-brand-100"
-              placeholder="e.g. +1 555 0100"
+              onBlur={handlePhoneBlur}
+              className={`mt-1 block w-full rounded-2xl bg-[#F3F4F6] px-4 text-sm text-ink outline-none focus:ring-2 focus:ring-brand-100 ${phoneError ? 'focus:ring-red-500 border-red-500' : ''}`}
+              placeholder="+233 24 123 4567"
             />
+            {phoneError && (
+              <p className="mt-1 text-[11px] text-red-500 font-semibold">{phoneError}</p>
+            )}
           </label>
         </div>
 
@@ -127,7 +146,7 @@ export default function CheckoutModal({
           </button>
           <button
             onClick={() => onComplete({ ok: true }) }
-            disabled={busy || short}
+            disabled={busy || short || !!phoneError}
             className="h-11 flex-[2] rounded-full bg-gradient-to-br from-[#FF7A00] to-[#FF4D00] text-[13px] font-bold text-white shadow-glow transition hover:brightness-105 disabled:opacity-50"
           >
             {busy ? 'Processing…' : 'Complete sale'}

@@ -3,13 +3,26 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { Phone, Plus, Repeat, Star, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { db } from '../../lib/db';
-import { money, todayISO } from '../../lib/utils';
+import { money, todayISO, normalizeGhPhone } from '../../lib/utils';
 import { EmptyState, MetricCard, SearchInput } from '../../components/ui';
 
 export default function Customers() {
   const [query, setQuery] = useState('');
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
+  const [phoneError, setPhoneError] = useState('');
+
+  function handlePhoneBlur() {
+    if (!phone.trim()) {
+      setPhoneError('');
+      return;
+    }
+    if (!normalizeGhPhone(phone.trim())) {
+      setPhoneError('Invalid Ghana phone number. Use +233 24 123 4567.');
+    } else {
+      setPhoneError('');
+    }
+  }
   const customers = useLiveQuery(() => db.customers.orderBy('totalSpend').reverse().toArray(), []);
   const orders = useLiveQuery(() => db.orders.toArray(), []);
 
@@ -32,13 +45,29 @@ export default function Customers() {
 
   async function addCustomer(e: React.FormEvent) {
     e.preventDefault();
-    if (!name.trim() || !phone.trim()) {
-      toast.error('Name and phone are required');
+    if (!name.trim()) {
+      toast.error('Name is required');
       return;
     }
-    await db.customers.add({ name: name.trim(), phone: phone.trim(), totalSpend: 0, orderCount: 0, createdAt: todayISO() });
+    if (!phone.trim()) {
+      toast.error('Phone is required');
+      return;
+    }
+    const normalized = normalizeGhPhone(phone.trim());
+    if (!normalized) {
+      toast.error('Invalid Ghana phone number. Use +233 24 123 4567.');
+      return;
+    }
+    await db.customers.add({
+      name: name.trim(),
+      phone: normalized,
+      totalSpend: 0,
+      orderCount: 0,
+      createdAt: todayISO(),
+    });
     setName('');
     setPhone('');
+    setPhoneError('');
     toast.success('Customer added');
   }
 
@@ -63,7 +92,14 @@ export default function Customers() {
         </div>
         <div className="min-w-40 flex-1">
           <label className="text-xs font-semibold text-ink">Phone number</label>
-          <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+1 555 0100" className="mt-1 h-10 w-full rounded-2xl bg-[#F9FAFB] px-4 text-sm outline-none focus:ring-2 focus:ring-brand-100" />
+          <input
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+            onBlur={handlePhoneBlur}
+            className={`mt-1 h-10 w-full rounded-2xl bg-[#F9FAFB] px-4 text-sm outline-none focus:ring-2 focus:ring-brand-100 ${phoneError ? 'focus:ring-red-500 border-red-500' : ''}`}
+            placeholder="+233 24 123 4567"
+          />
+          {phoneError && <p className="mt-1 text-[11px] text-red-500 font-semibold">{phoneError}</p>}
         </div>
         <button type="submit" className="flex h-10 items-center gap-1.5 rounded-full bg-gradient-to-br from-[#FF7A00] to-[#FF4D00] px-5 text-[13px] font-bold text-white shadow-glow">
           <Plus size={15} strokeWidth={2.5} /> Add Customer
