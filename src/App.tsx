@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { Toaster } from 'sonner';
+import { Toaster, toast } from 'sonner';
 import { Protected, Shell } from './components/Layout';
 import Login from './features/auth/Login';
 import Products from './features/products/Products';
@@ -28,7 +28,34 @@ export default function App() {
       .then(() => setReady(true))
       .catch((e) => setErr(String(e)));
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('sw.js').catch(() => undefined);
+      navigator.serviceWorker
+        .register('sw.js')
+        .then((reg) => {
+          reg.onupdatefound = () => {
+            const installingWorker = reg.installing;
+            if (!installingWorker) return;
+            installingWorker.onstatechange = () => {
+              if (
+                installingWorker.state === 'installed' &&
+                navigator.serviceWorker.controller
+              ) {
+                const onReload = async () => {
+                  installingWorker.postMessage({ type: 'SKIP_WAITING' });
+                  navigator.serviceWorker.addEventListener('controllerchange', () => {
+                    window.location.reload();
+                  });
+                };
+                toast('Update available', {
+                  action: {
+                    label: 'Reload',
+                    onClick: onReload,
+                  },
+                });
+              }
+            };
+          };
+        })
+        .catch(() => undefined);
     }
   }, []);
 
