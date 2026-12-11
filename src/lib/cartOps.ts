@@ -102,6 +102,14 @@ export async function checkout(
   }
 
   if (items.length === 0) return { ok: false, error: 'Cart is empty.' };
+
+  // Validate line quantities: whole numbers of 1 or more.
+  for (const l of lines) {
+    if (!Number.isInteger(l.quantity) || l.quantity < 1) {
+      return { ok: false, error: 'Invalid line quantity.' };
+    }
+  }
+
   const { disc, total } = totalsFor(
     items.map((it, idx) => ({
       unitPrice: it.unitPrice,
@@ -114,8 +122,25 @@ export async function checkout(
   const discount = Number(disc.toFixed(2));
   const roundedTotal = Number(total.toFixed(2));
 
-  if (paymentMethod === 'Cash' && tendered != null && tendered < roundedTotal) {
-    return { ok: false, error: 'Tendered amount is less than total.' };
+  // Validate total.
+  if (!Number.isFinite(roundedTotal) || roundedTotal <= 0) {
+    return { ok: false, error: 'Order total must be greater than zero.' };
+  }
+
+  // Validate tax rate.
+  if (!Number.isFinite(taxPct) || taxPct < 0 || taxPct > 100) {
+    return { ok: false, error: 'Tax rate must be between 0 and 100.' };
+  }
+
+  // Validate tendered for cash sales.
+  if (paymentMethod === 'Cash') {
+    const t = tendered == null ? 0 : tendered;
+    if (!Number.isFinite(t) || t < 0) {
+      return { ok: false, error: 'Tendered amount is invalid.' };
+    }
+    if (t < roundedTotal) {
+      return { ok: false, error: 'Tendered amount is less than total.' };
+    }
   }
 
   const orderNumber = nextOrderNumber(await db.orders.count());

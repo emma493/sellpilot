@@ -57,6 +57,8 @@ export default function CheckoutModal({
   const change = Math.max(0, tendered - total);
   const quick = [total, Math.ceil(total), Math.ceil(total / 5) * 5, Math.ceil(total / 10) * 10];
   const short = payMethod === 'Cash' && tendered < total;
+  const tenderedValid = payMethod !== 'Cash' || (Number.isFinite(tendered) && tendered >= 0 && tendered >= total);
+  const formValid = tenderedValid && !phoneError;
 
   return (
     <div className="fixed inset-0 z-50 grid place-items-center p-4" role="dialog" aria-modal="true">
@@ -89,7 +91,7 @@ export default function CheckoutModal({
                 type="number"
                 min={0}
                 value={tendered}
-                onChange={(e) => setTendered(Number(e.target.value))}
+                onChange={(e) => setTendered(Math.max(0, Number(e.target.value) || 0))}
                 className="mt-1 h-11 w-full rounded-2xl bg-[#F3F4F6] px-4 text-[15px] font-bold text-ink outline-none focus:ring-2 focus:ring-brand-100"
               />
             </label>
@@ -146,7 +148,7 @@ export default function CheckoutModal({
           </button>
           <button
             onClick={() => onComplete({ ok: true }) }
-            disabled={busy || short || !!phoneError}
+            disabled={busy || !formValid}
             className="h-11 flex-[2] rounded-full bg-gradient-to-br from-[#FF7A00] to-[#FF4D00] text-[13px] font-bold text-white shadow-glow transition hover:brightness-105 disabled:opacity-50"
           >
             {busy ? 'Processing…' : 'Complete sale'}
