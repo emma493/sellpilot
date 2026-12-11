@@ -26,6 +26,11 @@ interface CartPanelProps {
   onClear: () => void;
   onCheckout: () => void;
   busy?: boolean;
+  /** lineId -> selected IMEIs for tracked products */
+  selectedImeis: Record<number, string[]>;
+  /** productId -> available in-stock IMEIs */
+  availableImeis: Record<number, string[]>;
+  onSelectImei: (lineId: number, imei: string) => void;
 }
 
 function LineThumb({ product }: { product: Product }) {
@@ -54,6 +59,9 @@ export default function CartPanel({
   onClear,
   onCheckout,
   busy,
+  selectedImeis,
+  availableImeis,
+  onSelectImei,
 }: CartPanelProps) {
   const count = detailed.reduce((s, d) => s + d.line.quantity, 0);
 
@@ -82,59 +90,113 @@ export default function CartPanel({
             <p className="mt-0.5 text-[12px] text-muted">Tap any product to add it — it appears here instantly.</p>
           </div>
         )}
-        {detailed.map((d) => (
-          <div key={d.line.id} className="rounded-2xl bg-[#F9FAFB] p-3">
-            <div className="flex items-start gap-3">
-              <LineThumb product={d.product} />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-start justify-between gap-2">
-                  <p className="truncate text-[13px] font-bold text-ink">{d.product.name}</p>
-                  <button
-                    onClick={() => d.line.id != null && onRemove(d.line.id)}
-                    title="Remove"
-                    className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-white text-faint shadow-soft transition hover:text-red-500"
-                  >
-                    <X size={13} />
-                  </button>
-                </div>
-                <p className="mt-0.5 text-[11px] text-muted">
-                  {money(d.product.price)} each
-                  <span className="text-faint"> · {d.line.selectedSpecs}</span>
-                </p>
-                <div className="mt-1.5 flex items-center gap-2">
-                  <button
-                    onClick={() => d.line.id != null && onQty(d.line.id, -1)}
-                    title="Decrease"
-                    className="grid h-6 w-6 place-items-center rounded-full bg-white text-muted shadow-soft transition hover:bg-gray-100"
-                  >
-                    <Minus size={12} />
-                  </button>
-                  <span className="min-w-4 text-center text-[13px] font-bold text-ink">{d.line.quantity}</span>
-                  <button
-                    onClick={() => d.line.id != null && onQty(d.line.id, 1)}
-                    title="Increase"
-                    className="grid h-6 w-6 place-items-center rounded-full bg-ink text-white transition hover:brightness-125"
-                  >
-                    <Plus size={12} strokeWidth={2.5} />
-                  </button>
-                  <input
-                    type="number"
-                    min={0}
-                    max={90}
-                    value={d.line.discountPct ?? 0}
-                    title="Line discount %"
-                    onChange={(e) => d.line.id != null && onLineDisc(d.line.id, Number(e.target.value))}
-                    className="h-6 w-14 rounded-full bg-white px-2 text-center text-[11px] font-bold text-ink shadow-soft outline-none"
-                  />
-                  <span className="text-[11px] text-faint">% off</span>
-                  <span className="ml-auto text-[13px] font-extrabold text-brand-600">
-                    {money(lineTotal(d.product.price, d.line.quantity, d.line.discountPct))}
-                  </span>
+        {detailed.map((d) => {
+          const tracksImei = d.product.tracksImei ?? false;
+          const lineImeis = selectedImeis[d.line.id ?? 0] ?? [];
+          const availImeis = availableImeis[d.product.id ?? 0] ?? [];
+          const remaining = tracksImei ? d.line.quantity - lineImeis.length : 0;
+          const imeiComplete = !tracksImei || lineImeis.length >= d.line.quantity;
+
+          return (
+            <div key={d.line.id} className="rounded-2xl bg-[#F9FAFB] p-3">
+              <div className="flex items-start gap-3">
+                <LineThumb product={d.product} />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="truncate text-[13px] font-bold text-ink">{d.product.name}</p>
+                    <button
+                      onClick={() => d.line.id != null && onRemove(d.line.id)}
+                      title="Remove"
+                      className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-white text-faint shadow-soft transition hover:text-red-500"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-muted">
+                    {money(d.product.price)} each
+                    <span className="text-faint"> · {d.line.selectedSpecs}</span>
+                  </p>
+                  {tracksImei && (
+                    <div className="mt-2">
+                      <label className="block text-[11px] font-semibold text-ink mb-1">
+                        Select IMEI ({lineImeis.length}/{d.line.quantity})
+                      </label>
+                      <div className="flex flex-wrap gap-1 mb-1">
+                        {lineImeis.map((imei) => (
+                          <button
+                            key={imei}
+                            onClick={() => onSelectImei(d.line.id ?? 0, imei)}
+                            className="flex items-center gap-1 px-2 py-1 rounded-full bg-[#F3F4F6] text-[11px] font-bold text-ink transition hover:bg-brand-50 hover:text-white"
+                          >
+                            {imei}
+                            <X size={10} className="text-faint hover:text-white" />
+                          </button>
+                        ))}
+                        {remaining > 0 && (
+                          <select
+                            onChange={(e) => {
+                              const imei = e.target.value;
+                              if (imei) onSelectImei(d.line.id ?? 0, imei);
+                              e.target.value = '';
+                            }}
+                            className="w-full h-8 rounded-xl bg-[#F9FAFB] px-2 text-[11px] text-ink outline-none focus:ring-2 focus:ring-brand-100"
+                          >
+                            <option value="">Select IMEI…</option>
+                            {availImeis
+                              .filter((i) => !lineImeis.includes(i))
+                              .map((i) => (
+                                <option key={i} value={i}>
+                                  {i}
+                                </option>
+                              ))}
+                          </select>
+                        )}
+                        {remaining > 0 && availImeis.length === 0 && (
+                          <span className="text-[11px] text-red-500 font-bold">No in-stock IMEIs</span>
+                        )}
+                      </div>
+                      {!imeiComplete && (
+                        <p className="mt-0.5 text-[11px] text-red-500 font-bold">
+                          Need {remaining} more IMEI{'s'}{remaining > 1 ? 's' : ''}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  <div className="mt-1.5 flex items-center gap-2">
+                    <button
+                      onClick={() => d.line.id != null && onQty(d.line.id, -1)}
+                      title="Decrease"
+                      className="grid h-6 w-6 place-items-center rounded-full bg-white text-muted shadow-soft transition hover:bg-gray-100"
+                    >
+                      <Minus size={12} />
+                    </button>
+                    <span className="min-w-4 text-center text-[13px] font-bold text-ink">{d.line.quantity}</span>
+                    <button
+                      onClick={() => d.line.id != null && onQty(d.line.id, 1)}
+                      title="Increase"
+                      className="grid h-6 w-6 place-items-center rounded-full bg-ink text-white transition hover:brightness-125"
+                    >
+                      <Plus size={12} strokeWidth={2.5} />
+                    </button>
+                    <input
+                      type="number"
+                      min={0}
+                      max={90}
+                      value={d.line.discountPct ?? 0}
+                      title="Line discount %"
+                      onChange={(e) => d.line.id != null && onLineDisc(d.line.id, Number(e.target.value))}
+                      className="h-6 w-14 rounded-full bg-white px-2 text-center text-[11px] font-bold text-ink shadow-soft outline-none"
+                    />
+                    <span className="text-[11px] text-faint">% off</span>
+                    <span className="ml-auto text-[13px] font-extrabold text-brand-600">
+                      {money(lineTotal(d.product.price, d.line.quantity, d.line.discountPct))}
+                    </span>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
       <div className="mt-4 flex items-center justify-between rounded-2xl border border-dashed border-gray-200 bg-[#F9FAFB] px-3.5 py-3">

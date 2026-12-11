@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { ChevronRight, Plus, ShoppingCart, X, Zap } from 'lucide-react';
 import { toast } from 'sonner';
@@ -37,6 +37,8 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
   const [filterOpen, setFilterOpen] = useState(false);
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
+  /** lineId -> selected IMEIs for tracked cart lines */
+  const [selectedImeis, setSelectedImeis] = useState<Record<number, string[]>>({});
 
   const productsRaw = useLiveQuery(() => db.products.orderBy('name').toArray(), []);
   const products = productsRaw ? productsRaw.filter((p) => !p.isArchived) : [];
@@ -51,6 +53,27 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
 
   const f = useProductFilters(products);
   const { detailed, sub, disc, taxAmt, total, count } = useCartDetails(saleDiscount, tax);
+
+  /** Available in-stock IMEIs per productId for tracked products in the cart. */
+  const [availableImeis, setAvailableImeis] = useState<Record<number, string[]>>({});
+
+  useEffect(() => {
+    const loadImeis = async () => {
+      const map: Record<number, string[]> = {};
+      for (const d of detailed) {
+        if (d.product.tracksImei && d.product.id != null) {
+          const serials = await db.serials
+            .where('productId')
+            .equals(d.product.id)
+            .filter((s) => s.status === 'in_stock')
+            .toArray();
+          map[d.product.id] = serials.map((s) => s.imei);
+        }
+      }
+      setAvailableImeis(map);
+    };
+    loadImeis();
+  }, [detailed]);
 
   const maxDisc = useMemo(() => (products ?? []).reduce((m, p) => Math.max(m, discountPct(p)), 0), [products]);
 
@@ -71,9 +94,34 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
       toast.error('Cart is empty');
       return;
     }
+    // Block checkout if any tracked line is missing IMEIs.
+    for (const d of detailed) {
+      if (d.product.tracksImei) {
+        const lineImeis = selectedImeis[d.line.id ?? 0] ?? [];
+        if (lineImeis.length < d.line.quantity) {
+          toast.error(`Select ${d.line.quantity - lineImeis.length} more IMEI for ${d.product.name}`);
+          return;
+        }
+      }
+    }
     setTendered(Number(total.toFixed(2)));
     setCheckoutOpen(true);
   }
+
+  const onSelectImei = useCallback(
+    (lineId: number, imei: string) => {
+      setSelectedImeis((prev) => {
+        const current = prev[lineId] ?? [];
+        if (current.includes(imei)) {
+          // Deselect
+          return { ...prev, [lineId]: current.filter((i) => i !== imei) };
+        }
+        // Select
+        return { ...prev, [lineId]: [...current, imei] };
+      });
+    },
+    [],
+  );
 
   async function handleCompleteSale() {
     if (!user || detailed.length === 0 || busy) return;
@@ -86,6 +134,7 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
       unitPrice: d.product.price,
       discountPct: d.line.discountPct ?? 0,
       subtotal: 0,
+      imeis: selectedImeis[d.line.id ?? 0] ?? [],
     }));
     const t = totalsFor(
       snap.map((s) => ({ unitPrice: s.unitPrice, qty: s.quantity, discountPct: s.discountPct })),
@@ -140,6 +189,9 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
       onClear={() => void db.cart.clear()}
       onCheckout={openCheckout}
       busy={busy}
+      selectedImeis={selectedImeis}
+      availableImeis={availableImeis}
+      onSelectImei={onSelectImei}
     />
   );
 

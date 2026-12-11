@@ -46,3 +46,18 @@ export function normalizeGhPhone(raw: string): string | null {
   const m = /^(?:\+233|233|0)(\d{9})$/.exec(d);
   return m ? `+233${m[1]}` : null;
 }
+
+/** Validate an IMEI using the Luhn algorithm. Must be exactly 15 digits. */
+export function isValidImei(v: string): boolean {
+  if (!/^\d{15}$/.test(v)) return false;
+  let sum = 0;
+  for (let i = 0; i < 15; i++) {
+    let d = Number(v[i]);
+    if (i % 2 === 1) {
+      d *= 2;
+      if (d > 9) d -= 9;
+    }
+    sum += d;
+  }
+  return sum % 10 === 0;
+}

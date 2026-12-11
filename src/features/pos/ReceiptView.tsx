@@ -25,6 +25,18 @@ export default function ReceiptView({ receipt }: ReceiptViewProps) {
           <span className="font-bold">{money(l.subtotal)}</span>
         </div>
       ))}
+      {receipt.lines.some((l) => l.imeis?.length) && (
+        <div className="my-1 text-[10px] text-faint border-t border-[#F3F4F6] pt-2">
+          {receipt.lines.flatMap((l, li) =>
+            (l.imeis ?? []).map((imei, ii) => (
+              <div key={`${li}-${ii}`} className="flex justify-between text-xs">
+                <span className="ml-2">IMEI:</span>
+                <span className="font-bold">{imei}</span>
+              </div>
+            )),
+          )}
+        </div>
+      )}
       <p className="my-2 text-xs text-faint">--------------------------------</p>
       <div className="text-xs">
         <div className="flex justify-between">

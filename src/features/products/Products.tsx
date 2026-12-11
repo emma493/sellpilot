@@ -6,6 +6,7 @@ import { db, type Product, type StockMovement } from '../../lib/db';
 import ProductCard from '../../components/ProductCard';
 import ProductForm from './ProductForm';
 import { adjustStock } from '../../lib/stockOps';
+import { isValidImei } from '../../lib/utils';
 import {
   BrandTabs,
   EmptyState,
@@ -35,7 +36,9 @@ function StockDrawer({
   const [type, setType] = useState<'restock' | 'correction' | 'damaged'>('restock');
   const [quantity, setQuantity] = useState(1);
   const [note, setNote] = useState('');
+  const [imeis, setImeis] = useState('');
   const [busy, setBusy] = useState(false);
+  const tracksImei = product.tracksImei ?? false;
   const movements = useLiveQuery(
     () =>
       db.stockMovements
@@ -47,30 +50,47 @@ function StockDrawer({
   );
 
   const requiresNote = type === 'correction' || type === 'damaged';
+  const useImeiInput = tracksImei && type === 'restock';
 
+  const parsedImeis = useImeiInput ? imeis.split(/\s+/).filter(Boolean) : [];
   const delta = type === 'damaged' ? -Math.abs(Number(quantity)) : Math.abs(Number(quantity));
 
   async function handleAdjust() {
-    if (!quantity || Number(quantity) <= 0) {
-      toast.error('Enter a valid quantity');
-      return;
+    if (product.id == null) return;
+    if (useImeiInput) {
+      if (parsedImeis.length === 0) {
+        toast.error('Enter at least one IMEI');
+        return;
+      }
+      for (const imei of parsedImeis) {
+        if (!isValidImei(imei)) {
+          toast.error(`Invalid IMEI: ${imei}`);
+          return;
+        }
+      }
+    } else {
+      if (!quantity || Number(quantity) <= 0) {
+        toast.error('Enter a valid quantity');
+        return;
+      }
     }
     if (requiresNote && !note.trim()) {
       toast.error(`${type} requires a reason`);
       return;
     }
-    if (product.id == null) return;
     setBusy(true);
     try {
       await adjustStock({
         productId: product.id,
-        delta,
+        delta: useImeiInput ? parsedImeis.length : delta,
         type,
-        note: note.trim() || `${type} ${quantity} unit(s)`,
+        note: note.trim() || `${type} ${parsedImeis.length || quantity} unit(s)`,
         who,
+        imeis: useImeiInput ? parsedImeis : undefined,
       });
       setQuantity(1);
       setNote('');
+      setImeis('');
       toast.success('Stock adjusted');
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Adjustment failed');
@@ -117,27 +137,45 @@ function StockDrawer({
             <option value="damaged">Damaged (–)</option>
           </select>
         </div>
-        <div className="grid grid-cols-2 gap-4">
+        {useImeiInput ? (
           <div>
-            <label className="block text-xs font-semibold text-ink mb-1">Quantity</label>
-            <input
-              type="number"
-              value={quantity}
-              onChange={(e) => setQuantity(Number(e.target.value) || 1)}
-              min="1"
-              className="w-full h-10 rounded-2xl bg-[#F9FAFB] px-4 text-[13px] text-ink outline-none focus:ring-2 focus:ring-brand-100"
+            <label className="block text-xs font-semibold text-ink mb-1">
+              IMEIs (one per line, {parsedImeis.length} entered)
+            </label>
+            <textarea
+              value={imeis}
+              onChange={(e) => setImeis(e.target.value)}
+              placeholder="356938035643809\n356938035643810\n..."
+              rows={4}
+              className="w-full h-32 rounded-2xl bg-[#F9FAFB] px-4 text-[13px] text-ink outline-none focus:ring-2 focus:ring-brand-100"
             />
+            <p className="mt-1 text-[11px] text-faint">
+              Each IMEI must be 15 digits and pass the Luhn check. Duplicates are rejected.
+            </p>
           </div>
-          <div>
-            <label className="block text-xs font-semibold text-ink mb-1">Current stock</label>
-            <input
-              type="number"
-              value={product.stock ?? 0}
-              readOnly
-              className="w-full h-10 rounded-2xl bg-[#F3F4F6] px-4 text-[13px] text-ink outline-none"
-            />
+        ) : (
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-ink mb-1">Quantity</label>
+              <input
+                type="number"
+                value={quantity}
+                onChange={(e) => setQuantity(Number(e.target.value) || 1)}
+                min="1"
+                className="w-full h-10 rounded-2xl bg-[#F9FAFB] px-4 text-[13px] text-ink outline-none focus:ring-2 focus:ring-brand-100"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-ink mb-1">Current stock</label>
+              <input
+                type="number"
+                value={product.stock ?? 0}
+                readOnly
+                className="w-full h-10 rounded-2xl bg-[#F3F4F6] px-4 text-[13px] text-ink outline-none"
+              />
+            </div>
           </div>
-        </div>
+        )}
         {requiresNote && (
           <div>
             <label className="block text-xs font-semibold text-ink mb-1">Reason (required)</label>
@@ -149,7 +187,7 @@ function StockDrawer({
             />
           </div>
         )}
-        {!requiresNote && (
+        {!requiresNote && !useImeiInput && (
           <div>
             <label className="block text-xs font-semibold text-ink mb-1">Note</label>
             <input

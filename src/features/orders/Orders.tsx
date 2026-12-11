@@ -41,7 +41,10 @@ export default function Orders() {
     if (!o || o.id == null) return;
     setRefundBusy(true);
     try {
-      await db.transaction('rw', db.orders, db.products, db.workerLogs, db.customers, db.stockMovements, async () => {
+      await db.transaction(
+        'rw',
+        [db.orders, db.products, db.workerLogs, db.customers, db.stockMovements, db.serials],
+        async () => {
         await db.orders.update(o.id!, {
           status: 'Refunded',
           refundReason: reason,
@@ -52,7 +55,28 @@ export default function Orders() {
           const p = await db.products.get(item.productId);
           if (p) {
             const before = p.stock ?? 0;
-            const after = before + item.quantity;
+            let after: number;
+            if (p.tracksImei) {
+              // Flip the sold serials back to in_stock.
+              const lineImeis = item.imeis ?? [];
+              for (const imei of lineImeis) {
+                const serial = await db.serials.where('imei').equals(imei).first();
+                if (serial && serial.status === 'sold' && serial.orderNumber === o.orderNumber) {
+                  await db.serials.update(serial.id!, {
+                    status: 'in_stock',
+                    orderNumber: undefined,
+                    soldAt: undefined,
+                  });
+                }
+              }
+              after = await db.serials
+                .where('productId')
+                .equals(item.productId)
+                .filter((s) => s.status === 'in_stock')
+                .count();
+            } else {
+              after = before + item.quantity;
+            }
             await db.products.update(item.productId, { stock: after });
             await db.stockMovements.add({
               productId: item.productId,

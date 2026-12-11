@@ -56,6 +56,8 @@ export interface CartLine {
   selectedColor: string;
   /** Per-line discount percent (0-90), grocery1-style. Optional for backwards compat. */
   discountPct?: number;
+  /** Selected IMEIs for tracked products (one per unit). */
+  imeis?: string[];
 }
 
 export interface ReceiptLine {
@@ -65,6 +67,7 @@ export interface ReceiptLine {
   unitPrice: number;
   discountPct: number;
   subtotal: number;
+  imeis?: string[]; // IMEIs for tracked products
 }
 
 export interface LastReceipt {

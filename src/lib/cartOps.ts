@@ -90,6 +90,7 @@ export async function checkout(
     }
     const lt = lineTotal(p.price, lines[i].quantity, lines[i].discountPct);
     subtotal += lt;
+    const lineImeis = lines[i].imeis ?? [];
     items.push({
       productId: p.id!,
       productName: p.name,
@@ -99,7 +100,7 @@ export async function checkout(
       unitPrice: p.price,
       unitCost: p.costPrice ?? undefined,
       subtotal: Number(lt.toFixed(2)),
-      imeis: [],
+      imeis: lineImeis,
     });
   }
 
@@ -151,7 +152,7 @@ export async function checkout(
 
   await db.transaction(
     'rw',
-    [db.orders, db.products, db.cart, db.workerLogs, db.customers, db.stockMovements],
+    [db.orders, db.products, db.cart, db.workerLogs, db.customers, db.stockMovements, db.serials],
     async () => {
     // Match customers by phone (the real identity in a Ghanaian shop), not by name.
     const name = customerName && customerName.trim() ? customerName.trim() : undefined;
@@ -226,7 +227,28 @@ export async function checkout(
       const p = await db.products.get(item.productId);
       if (p) {
         const before = p.stock ?? 0;
-        const after = Math.max(0, before - item.quantity);
+        let after: number;
+        if (p.tracksImei) {
+          // Mark the selected serials as sold with this order number.
+          const lineImeis = item.imeis ?? [];
+          for (const imei of lineImeis) {
+            const serial = await db.serials.where('imei').equals(imei).first();
+            if (serial && serial.status === 'in_stock') {
+              await db.serials.update(serial.id!, {
+                status: 'sold',
+                orderNumber,
+                soldAt: now,
+              });
+            }
+          }
+          after = await db.serials
+            .where('productId')
+            .equals(item.productId)
+            .filter((s) => s.status === 'in_stock')
+            .count();
+        } else {
+          after = Math.max(0, before - item.quantity);
+        }
         await db.products.update(item.productId, { stock: after });
         await db.stockMovements.add({
           productId: item.productId,
