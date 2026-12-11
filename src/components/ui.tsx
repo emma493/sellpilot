@@ -1,6 +1,8 @@
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from 'react';
+import { useState } from 'react';
 import { Search, SlidersHorizontal, Star, X } from 'lucide-react';
-import { cn } from '../lib/utils';
+import { cn, money } from '../lib/utils';
+import type { Order } from '../lib/db';
 
 export function SearchInput({ className, ...props }: InputHTMLAttributes<HTMLInputElement>) {
   return (
@@ -245,6 +247,83 @@ export function EmptyState({ title, hint }: { title: string; hint: string }) {
     <div className="grid place-items-center rounded-[20px] bg-white px-6 py-16 text-center shadow-soft">
       <p className="text-[15px] font-bold text-ink">{title}</p>
       <p className="mt-1 max-w-xs text-[13px] text-muted">{hint}</p>
+    </div>
+  );
+}
+
+export interface RefundModalProps {
+  order: Order;
+  onConfirm: (reason: string) => void;
+  onClose: () => void;
+  busy?: boolean;
+}
+
+export function RefundModal({ order, onConfirm, onClose, busy }: RefundModalProps) {
+  const [reason, setReason] = useState('');
+
+  const reasons = ['Customer returned', 'Faulty', 'Wrong item', 'Other'];
+
+  function handleKeyDown(e: React.KeyboardEvent) {
+    if (e.key === 'Escape') onClose();
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 grid place-items-center bg-black/30 p-4"
+      onClick={onClose}
+      onKeyDown={handleKeyDown}
+    >
+      <div
+        className="w-full max-w-md rounded-[28px] bg-white p-6 shadow-shell"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between">
+          <h3 className="text-[18px] font-bold text-ink">Refund {order.orderNumber}</h3>
+          <button onClick={onClose} className="rounded-full text-faint hover:text-ink">
+            <X size={16} />
+          </button>
+        </div>
+
+        <p className="mt-1 text-xs text-muted">
+          {order.items.map((i) => `${i.productName} ×${i.quantity}`).join(', ')} ·
+          {money(order.totalAmount)}
+        </p>
+
+        <div className="mt-4">
+          <label className="block text-xs font-semibold text-ink mb-1">Reason</label>
+          <select
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            className="w-full h-10 rounded-2xl bg-[#F9FAFB] px-4 text-[13px] text-ink outline-none focus:ring-2 focus:ring-brand-100"
+          >
+            <option value="">Select a reason</option>
+            {reasons.map((r) => (
+              <option key={r} value={r}>
+                {r}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="mt-6 flex gap-2">
+          <button
+            onClick={onClose}
+            className="h-11 flex-1 rounded-full bg-[#F3F4F6] text-[13px] font-bold text-ink transition hover:bg-[#E9EBEF]"
+          >
+            Cancel
+          </button>
+          <button
+            onClick={() => {
+              if (!reason) return;
+              onConfirm(reason);
+            }}
+            disabled={busy || !reason}
+            className="h-11 flex-[2] rounded-full bg-gradient-to-br from-red-500 to-red-600 text-[13px] font-bold text-white shadow-glow transition disabled:opacity-60"
+          >
+            {busy ? 'Processing…' : `Refund ${money(order.totalAmount)}`}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

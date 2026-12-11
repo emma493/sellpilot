@@ -100,6 +100,9 @@ export interface Order {
   paymentMethod: string;
   status: OrderStatus;
   timestamp: string;
+  refundReason?: string;
+  refundedAt?: string;
+  refundedBy?: string;
 }
 
 export interface WorkerLog {
@@ -239,6 +242,28 @@ class SellPilotDB extends Dexie {
           if (normalized !== o.customerPhone) {
             await tx.table('orders').update(o.id!, { customerPhone: normalized });
           }
+        }
+      });
+
+    // v4: refund audit fields (refundReason, refundedAt, refundedBy) on orders.
+    this.version(4)
+      .stores({
+        users: '++id, &email, role, isActive, createdAt',
+        products: '++id, name, brand, category, price, stock',
+        cart: '++id, productId',
+        orders: '++id, orderNumber, workerId, customerId, customerName, customerPhone, timestamp, status',
+        workerLogs: '++id, workerId, timestamp, actionType',
+        customers: '++id, name, phone',
+        settings: '++id, &key',
+      })
+      .upgrade(async (tx) => {
+        const orders = await tx.table('orders').toArray();
+        for (const o of orders) {
+          await tx.table('orders').update(o.id!, {
+            refundReason: undefined,
+            refundedAt: undefined,
+            refundedBy: undefined,
+          });
         }
       });
   }

@@ -3,7 +3,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { Eye, Printer } from 'lucide-react';
 import { db, type LastReceipt, type Order, type OrderStatus } from '../../lib/db';
 import { money } from '../../lib/utils';
-import { CategoryPill, EmptyState, SearchInput, StatusBadge } from '../../components/ui';
+import { CategoryPill, EmptyState, RefundModal, SearchInput, StatusBadge } from '../../components/ui';
 import { useAuth } from '../../store/AuthContext';
 import ReceiptModal from '../pos/ReceiptModal';
 
@@ -15,6 +15,9 @@ export default function Orders() {
   const [query, setQuery] = useState('');
   const [view, setView] = useState<Order | null>(null);
   const [printReceipt, setPrintReceipt] = useState<LastReceipt | null>(null);
+  const [refundModalOpen, setRefundModalOpen] = useState(false);
+  const [refundTarget, setRefundTarget] = useState<Order | null>(null);
+  const [refundBusy, setRefundBusy] = useState(false);
 
   const all = useLiveQuery(() => db.orders.orderBy('timestamp').reverse().toArray(), []);
   const scoped = useMemo(() => {
@@ -29,32 +32,50 @@ export default function Orders() {
 
   async function refund(o: Order) {
     if (o.id == null) return;
-    if (!confirm(`Refund order ${o.orderNumber}? Stock will be restored.`)) return;
-    await db.transaction('rw', db.orders, db.products, db.workerLogs, db.customers, async () => {
-      await db.orders.update(o.id!, { status: 'Refunded' });
-      for (const item of o.items) {
-        const p = await db.products.get(item.productId);
-        if (p) await db.products.update(item.productId, { stock: (p.stock ?? 0) + item.quantity });
-      }
-      // Reverse the customer's lifetime totals for this refunded order.
-      if (o.customerId != null) {
-        const customer = await db.customers.get(o.customerId);
-        if (customer) {
-          await db.customers.update(o.customerId, {
-            totalSpend: Math.max(0, Number((customer.totalSpend - o.totalAmount).toFixed(2))),
-            orderCount: Math.max(0, (customer.orderCount ?? 0) - 1),
-          });
+    setRefundTarget(o);
+    setRefundModalOpen(true);
+  }
+
+  async function handleRefundConfirm(reason: string) {
+    const o = refundTarget;
+    if (!o || o.id == null) return;
+    setRefundBusy(true);
+    try {
+      await db.transaction('rw', db.orders, db.products, db.workerLogs, db.customers, async () => {
+        await db.orders.update(o.id!, {
+          status: 'Refunded',
+          refundReason: reason,
+          refundedAt: new Date().toISOString(),
+          refundedBy: user!.fullName,
+        });
+        for (const item of o.items) {
+          const p = await db.products.get(item.productId);
+          if (p) await db.products.update(item.productId, { stock: (p.stock ?? 0) + item.quantity });
         }
-      }
-      await db.workerLogs.add({
-        workerId: user!.id!,
-        workerName: user!.fullName,
-        actionType: 'ORDER_CANCELLED',
-        description: `Refunded Order ${o.orderNumber} (${money(o.totalAmount)})`,
-        amount: o.totalAmount,
-        timestamp: new Date().toISOString(),
+        // Reverse the customer's lifetime totals for this refunded order.
+        if (o.customerId != null) {
+          const customer = await db.customers.get(o.customerId);
+          if (customer) {
+            await db.customers.update(o.customerId, {
+              totalSpend: Math.max(0, Number((customer.totalSpend - o.totalAmount).toFixed(2))),
+              orderCount: Math.max(0, (customer.orderCount ?? 0) - 1),
+            });
+          }
+        }
+        await db.workerLogs.add({
+          workerId: user!.id!,
+          workerName: user!.fullName,
+          actionType: 'ORDER_CANCELLED',
+          description: `Refunded Order ${o.orderNumber} (${money(o.totalAmount)}) · reason: ${reason} · by ${user!.fullName}`,
+          amount: o.totalAmount,
+          timestamp: new Date().toISOString(),
+        });
       });
-    });
+    } finally {
+      setRefundBusy(false);
+      setRefundModalOpen(false);
+      setRefundTarget(null);
+    }
   }
 
   function orderToReceipt(o: Order): LastReceipt {
@@ -142,7 +163,7 @@ export default function Orders() {
                         <Printer size={14} />
                       </button>
                       {user?.role === 'Manager' && o.status === 'Completed' && (
-                        <button onClick={() => void refund(o)} title="Refund" className="rounded-full bg-red-50 px-3 text-[11px] font-bold text-red-500 transition hover:bg-red-100">
+                        <button onClick={() => refund(o)} title="Refund" className="rounded-full bg-red-50 px-3 text-[11px] font-bold text-red-500 transition hover:bg-red-100">
                           Refund
                         </button>
                       )}
@@ -187,6 +208,18 @@ export default function Orders() {
       )}
 
       <ReceiptModal receipt={printReceipt} onClose={() => setPrintReceipt(null)} />
+
+      {refundModalOpen && refundTarget && (
+        <RefundModal
+          order={refundTarget}
+          onConfirm={handleRefundConfirm}
+          onClose={() => {
+            setRefundModalOpen(false);
+            setRefundTarget(null);
+          }}
+          busy={refundBusy}
+        />
+      )}
     </div>
   );
 }
