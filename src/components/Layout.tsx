@@ -1,8 +1,8 @@
+import { useState } from 'react';
 import { Navigate, NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   Bell,
   CreditCard,
-  Heart,
   Image as ImageIcon,
   LayoutGrid,
   LogOut,
@@ -44,6 +44,9 @@ function TopBar() {
   const items = navFor(user);
   const cartLines = useLiveQuery(() => db.cart.toArray(), []);
   const cartCount = (cartLines ?? []).reduce((s, l) => s + l.quantity, 0);
+  const lowStock = useLiveQuery(() => db.products.where('stock').between(1, 5).toArray(), []);
+  const lowCount = (lowStock ?? []).length;
+  const [bellOpen, setBellOpen] = useState(false);
 
   return (
     <header className="flex h-[72px] shrink-0 items-center justify-between gap-4 border-b border-[#F3F4F6] bg-white px-6">
@@ -79,12 +82,45 @@ function TopBar() {
       </nav>
 
       <div className="flex items-center gap-2">
-        <button title="Notifications" className="grid h-10 w-10 place-items-center rounded-full border border-[#F3F4F6] text-muted transition hover:text-ink">
-          <Bell size={16} />
-        </button>
-        <button title="Wishlist" className="grid h-10 w-10 place-items-center rounded-full border border-[#F3F4F6] text-muted transition hover:text-ink">
-          <Heart size={16} />
-        </button>
+        {user?.role === 'Manager' && (
+          <div className="relative">
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                setBellOpen(!bellOpen);
+              }}
+              title="Low stock"
+              className="grid h-10 w-10 place-items-center rounded-full border border-[#F3F4F6] relative text-muted transition hover:text-ink"
+            >
+              <Bell size={16} />
+              {lowCount > 0 && (
+                <span className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-red-600 text-[10px] font-bold text-white">
+                  {lowCount}
+                </span>
+              )}
+            </button>
+            {bellOpen && lowStock && lowStock.length > 0 && (
+              <div className="absolute right-0 mt-2 w-56 rounded-[20px] bg-white border border-[#F3F4F6] shadow-shell z-50">
+                <p className="px-4 py-2 text-[11px] font-bold text-ink uppercase tracking-wider">Low stock (≤5)</p>
+                <div className="py-1">
+                  {lowStock.map((p) => (
+                    <button
+                      key={p.id}
+                      onClick={() => {
+                        navigate('/products');
+                        setBellOpen(false);
+                      }}
+                      className="flex w-full items-center gap-3 px-4 py-2 text-left text-sm hover:bg-[#F9FAFB]"
+                    >
+                      <span className="truncate text-ink">{p.name}</span>
+                      <span className="ml-auto text-[11px] font-bold text-red-600">{p.stock} left</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
         {user?.role === 'Worker' && (
           <button
             title="Open cart"

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Heart, Plus } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import type { Product } from '../lib/db';
 import { productImageSrc, placeholderSVG } from '../lib/images';
 import { cn, money } from '../lib/utils';
@@ -14,7 +14,6 @@ export default function ProductCard({
   index: number;
   onAdd: () => void;
 }) {
-  const [fav, setFav] = useState(false);
   const [err, setErr] = useState(false);
   const out = (product.stock ?? 0) <= 0;
   const low = !out && (product.stock ?? 0) <= 5;
@@ -48,17 +47,6 @@ export default function ProductCard({
             <DiscountBadge pct={pct} />
           </span>
         )}
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            setFav((f) => !f);
-          }}
-          title="Wishlist"
-          aria-label="Add to wishlist"
-          className="absolute right-2 top-2 grid h-7 w-7 place-items-center rounded-full bg-white shadow-soft transition hover:scale-105"
-        >
-          <Heart size={13} className={fav ? 'fill-brand-600 text-brand-600' : 'text-faint'} />
-        </button>
         {out && (
           <span className="absolute inset-x-2 bottom-2 rounded-full bg-ink/90 px-2.5 py-1 text-center text-[10px] font-bold uppercase tracking-wide text-white">
             Out of stock
