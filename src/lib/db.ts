@@ -175,6 +175,57 @@ class SellPilotDB extends Dexie {
             if (p['reviewCount'] == null) p['reviewCount'] = 0;
           }),
       );
+
+    // v3: customer lifetime totals (totalSpend, orderCount, lastPurchase) and
+    // backfill from existing non-refunded orders so old data heals itself.
+    this.version(3)
+      .stores({
+        users: '++id, &email, role, isActive, createdAt',
+        products: '++id, name, brand, category, price, stock',
+        cart: '++id, productId',
+        orders: '++id, orderNumber, workerId, customerId, customerName, customerPhone, timestamp, status',
+        workerLogs: '++id, workerId, timestamp, actionType',
+        customers: '++id, name, phone',
+        settings: '++id, &key',
+      })
+      .upgrade(async (tx) => {
+        const customers = await tx.table('customers').toArray();
+        const orders = await tx.table('orders').toArray();
+
+        const aggByCustomer = new Map<number, { totalSpend: number; orderCount: number; lastPurchase: string }>();
+        for (const order of orders) {
+          if (order.status === 'Refunded') continue;
+          if (!order.customerId) continue;
+          const cur = aggByCustomer.get(order.customerId) || {
+            totalSpend: 0,
+            orderCount: 0,
+            lastPurchase: '',
+          };
+          cur.totalSpend = Number((cur.totalSpend + order.totalAmount).toFixed(2));
+          cur.orderCount += 1;
+          if (!cur.lastPurchase || order.timestamp > cur.lastPurchase) {
+            cur.lastPurchase = order.timestamp;
+          }
+          aggByCustomer.set(order.customerId, cur);
+        }
+
+        for (const c of customers) {
+          const agg = aggByCustomer.get(c.id!);
+          if (agg) {
+            await tx.table('customers').update(c.id!, {
+              totalSpend: agg.totalSpend,
+              orderCount: agg.orderCount,
+              lastPurchase: agg.lastPurchase,
+            });
+          } else {
+            await tx.table('customers').update(c.id!, {
+              totalSpend: 0,
+              orderCount: 0,
+              lastPurchase: undefined,
+            });
+          }
+        }
+      });
   }
 }
 

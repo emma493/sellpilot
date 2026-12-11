@@ -33,6 +33,10 @@ export default function CheckoutModal({
   busy,
   onClose,
   onComplete,
+  customerName,
+  setCustomerName,
+  customerPhone,
+  setCustomerPhone,
 }: CheckoutModalProps) {
   if (!open) return null;
   const change = Math.max(0, tendered - total);

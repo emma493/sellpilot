@@ -4,7 +4,6 @@ import { ChevronRight, Plus, ShoppingCart, X, Zap } from 'lucide-react';
 import { toast } from 'sonner';
 import { db, type LastReceipt } from '../../lib/db';
 import { addToCart, changeQty, checkout, setLineDiscount, totalsFor } from '../../lib/cartOps';
-import { useState } from 'react';
 import { money } from '../../lib/utils';
 import ProductCard from '../../components/ProductCard';
 import {
@@ -345,6 +344,10 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
         tendered={tendered}
         setTendered={setTendered}
         busy={busy}
+        customerName={customerName}
+        setCustomerName={setCustomerName}
+        customerPhone={customerPhone}
+        setCustomerPhone={setCustomerPhone}
         onClose={() => setCheckoutOpen(false)}
         onComplete={handleCompleteSale}
       />

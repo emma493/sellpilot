@@ -122,24 +122,26 @@ export async function checkout(
   const now = todayISO();
   let customerId: number | undefined;
 
-  // If customer details provided, automatically create customer record
-  if (customerName && customerName.trim()) {
-    const existingCustomer = await db.customers.where('name').equals(customerName.trim()).first();
-    if (existingCustomer) {
-      customerId = existingCustomer.id;
-    } else {
-      const result = await db.customers.add({
-        name: customerName.trim(),
-        phone: customerPhone || '',
-        totalSpend: 0,
-        orderCount: 0,
-        createdAt: now,
-      });
-      customerId = result;
-    }
-  }
-
   await db.transaction('rw', db.orders, db.products, db.cart, db.workerLogs, db.customers, async () => {
+    // Resolve/create the customer inside the transaction so a failed sale
+    // never leaves an orphan customer record.
+    if (customerName && customerName.trim()) {
+      const name = customerName.trim();
+      const existingCustomer = await db.customers.where('name').equals(name).first();
+      if (existingCustomer) {
+        customerId = existingCustomer.id;
+      } else {
+        const result = await db.customers.add({
+          name,
+          phone: customerPhone || '',
+          totalSpend: 0,
+          orderCount: 0,
+          createdAt: now,
+        });
+        customerId = result;
+      }
+    }
+
     await db.orders.add({
       orderNumber,
       workerId,
@@ -155,6 +157,19 @@ export async function checkout(
       status: 'Completed',
       timestamp: now,
     });
+
+    // Credit the customer's lifetime totals.
+    if (customerId != null) {
+      const customer = await db.customers.get(customerId);
+      if (customer) {
+        await db.customers.update(customerId, {
+          totalSpend: Number((customer.totalSpend + roundedTotal).toFixed(2)),
+          orderCount: (customer.orderCount ?? 0) + 1,
+          lastPurchase: now,
+        });
+      }
+    }
+
     for (const item of items) {
       const p = await db.products.get(item.productId);
       if (p) await db.products.update(item.productId, { stock: Math.max(0, (p.stock ?? 0) - item.quantity) });

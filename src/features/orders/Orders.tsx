@@ -28,11 +28,21 @@ export default function Orders() {
   async function refund(o: Order) {
     if (o.id == null) return;
     if (!confirm(`Refund order ${o.orderNumber}? Stock will be restored.`)) return;
-    await db.transaction('rw', db.orders, db.products, db.workerLogs, async () => {
+    await db.transaction('rw', db.orders, db.products, db.workerLogs, db.customers, async () => {
       await db.orders.update(o.id!, { status: 'Refunded' });
       for (const item of o.items) {
         const p = await db.products.get(item.productId);
         if (p) await db.products.update(item.productId, { stock: (p.stock ?? 0) + item.quantity });
+      }
+      // Reverse the customer's lifetime totals for this refunded order.
+      if (o.customerId != null) {
+        const customer = await db.customers.get(o.customerId);
+        if (customer) {
+          await db.customers.update(o.customerId, {
+            totalSpend: Math.max(0, Number((customer.totalSpend - o.totalAmount).toFixed(2))),
+            orderCount: Math.max(0, (customer.orderCount ?? 0) - 1),
+          });
+        }
       }
       await db.workerLogs.add({
         workerId: user!.id!,
