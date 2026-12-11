@@ -41,7 +41,7 @@ export default function Orders() {
     if (!o || o.id == null) return;
     setRefundBusy(true);
     try {
-      await db.transaction('rw', db.orders, db.products, db.workerLogs, db.customers, async () => {
+      await db.transaction('rw', db.orders, db.products, db.workerLogs, db.customers, db.stockMovements, async () => {
         await db.orders.update(o.id!, {
           status: 'Refunded',
           refundReason: reason,
@@ -50,7 +50,22 @@ export default function Orders() {
         });
         for (const item of o.items) {
           const p = await db.products.get(item.productId);
-          if (p) await db.products.update(item.productId, { stock: (p.stock ?? 0) + item.quantity });
+          if (p) {
+            const before = p.stock ?? 0;
+            const after = before + item.quantity;
+            await db.products.update(item.productId, { stock: after });
+            await db.stockMovements.add({
+              productId: item.productId,
+              type: 'refund',
+              delta: item.quantity,
+              before,
+              after,
+              note: `Refund ${o.orderNumber}`,
+              userId: user!.id!,
+              userName: user!.fullName,
+              timestamp: new Date().toISOString(),
+            });
+          }
         }
         // Reverse the customer's lifetime totals for this refunded order.
         if (o.customerId != null) {

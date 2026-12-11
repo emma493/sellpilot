@@ -2,9 +2,10 @@ import { useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Plus } from 'lucide-react';
 import { toast } from 'sonner';
-import { db, type Product } from '../../lib/db';
+import { db, type Product, type StockMovement } from '../../lib/db';
 import ProductCard from '../../components/ProductCard';
 import ProductForm from './ProductForm';
+import { adjustStock } from '../../lib/stockOps';
 import {
   BrandTabs,
   EmptyState,
@@ -20,11 +21,181 @@ import WorkerPOS from '../pos/WorkerPOS';
 import { SORT_OPTIONS, useProductFilters } from '../catalog/useProductFilters';
 import FilterPanel from '../catalog/FilterPanel';
 
+function StockDrawer({
+  open,
+  onClose,
+  product,
+  who,
+}: {
+  open: boolean;
+  onClose: () => void;
+  product: Product;
+  who: { id: number; name: string };
+}) {
+  const [type, setType] = useState<'restock' | 'correction' | 'damaged'>('restock');
+  const [quantity, setQuantity] = useState(1);
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const movements = useLiveQuery(
+    () =>
+      db.stockMovements
+        .where('productId')
+        .equals(product.id!)
+        .toArray()
+        .then((arr) => arr.sort((a, b) => b.timestamp.localeCompare(a.timestamp))),
+    [product.id],
+  );
+
+  const requiresNote = type === 'correction' || type === 'damaged';
+
+  const delta = type === 'damaged' ? -Math.abs(Number(quantity)) : Math.abs(Number(quantity));
+
+  async function handleAdjust() {
+    if (!quantity || Number(quantity) <= 0) {
+      toast.error('Enter a valid quantity');
+      return;
+    }
+    if (requiresNote && !note.trim()) {
+      toast.error(`${type} requires a reason`);
+      return;
+    }
+    if (product.id == null) return;
+    setBusy(true);
+    try {
+      await adjustStock({
+        productId: product.id,
+        delta,
+        type,
+        note: note.trim() || `${type} ${quantity} unit(s)`,
+        who,
+      });
+      setQuantity(1);
+      setNote('');
+      toast.success('Stock adjusted');
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Adjustment failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!open) return null;
+
+  return (
+    <SlideOver
+      open={open}
+      onClose={onClose}
+      title={`Stock: ${product.name}`}
+      footer={
+        <div className="flex gap-2">
+          <button
+            onClick={onClose}
+            className="h-11 flex-1 rounded-full bg-[#F3F4F6] text-[13px] font-bold text-ink transition hover:bg-[#E9EBEF]"
+          >
+            Close
+          </button>
+          <button
+            onClick={handleAdjust}
+            disabled={busy}
+            className="h-11 flex-[2] rounded-full bg-gradient-to-br from-[#FF7A00] to-[#FF4D00] text-[13px] font-bold text-white shadow-glow transition disabled:opacity-60"
+          >
+            {busy ? 'Saving…' : 'Apply'}
+          </button>
+        </div>
+      }
+    >
+      <div className="space-y-4">
+        <div>
+          <label className="block text-xs font-semibold text-ink mb-1">Adjustment type</label>
+          <select
+            value={type}
+            onChange={(e) => setType(e.target.value as 'restock' | 'correction' | 'damaged')}
+            className="w-full h-10 rounded-2xl bg-[#F9FAFB] px-4 text-[13px] text-ink outline-none focus:ring-2 focus:ring-brand-100"
+          >
+            <option value="restock">Restock (+)</option>
+            <option value="correction">Correction (±)</option>
+            <option value="damaged">Damaged (–)</option>
+          </select>
+        </div>
+        <div className="grid grid-cols-2 gap-4">
+          <div>
+            <label className="block text-xs font-semibold text-ink mb-1">Quantity</label>
+            <input
+              type="number"
+              value={quantity}
+              onChange={(e) => setQuantity(Number(e.target.value) || 1)}
+              min="1"
+              className="w-full h-10 rounded-2xl bg-[#F9FAFB] px-4 text-[13px] text-ink outline-none focus:ring-2 focus:ring-brand-100"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-ink mb-1">Current stock</label>
+            <input
+              type="number"
+              value={product.stock ?? 0}
+              readOnly
+              className="w-full h-10 rounded-2xl bg-[#F3F4F6] px-4 text-[13px] text-ink outline-none"
+            />
+          </div>
+        </div>
+        {requiresNote && (
+          <div>
+            <label className="block text-xs font-semibold text-ink mb-1">Reason (required)</label>
+            <input
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="e.g. Found 1 unit with cracked screen"
+              className="w-full h-10 rounded-2xl bg-[#F9FAFB] px-4 text-[13px] text-ink outline-none focus:ring-2 focus:ring-brand-100"
+            />
+          </div>
+        )}
+        {!requiresNote && (
+          <div>
+            <label className="block text-xs font-semibold text-ink mb-1">Note</label>
+            <input
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="Optional note"
+              className="w-full h-10 rounded-2xl bg-[#F9FAFB] px-4 text-[13px] text-ink outline-none focus:ring-2 focus:ring-brand-100"
+            />
+          </div>
+        )}
+        <div className="border-t border-[#F3F4F6] pt-4">
+          <h4 className="text-[12px] font-bold text-ink mb-3">Stock history</h4>
+          {(movements ?? []).length === 0 ? (
+            <p className="text-xs text-muted">No stock movements yet.</p>
+          ) : (
+            <div className="space-y-2">
+              {(movements ?? []).map((m: StockMovement) => (
+                <div key={m.id} className="flex justify-between items-center p-2 rounded-xl bg-[#F9FAFB]">
+                  <div>
+                    <p className="text-xs font-bold text-ink">{m.type}</p>
+                    <p className="text-[11px] text-muted">
+                      {m.delta > 0 ? '+' : ''}{m.delta} · {m.userName}
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-xs font-bold text-ink">{m.after}</p>
+                    <p className="text-[11px] text-muted">{m.note ?? ''}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </SlideOver>
+  );
+}
+
 function ManagerProducts() {
+  const { user } = useAuth();
   const products = useLiveQuery(() => db.products.orderBy('name').toArray(), []);
   const [showArchived, setShowArchived] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<{ id: number; name: string } | null>(null);
+  const [stockOpen, setStockOpen] = useState(false);
+  const [stockProduct, setStockProduct] = useState<Product | null>(null);
 
   // Hide archived products by default; manager can opt in with the toggle.
   const visibleProducts = (products ?? []).filter((p) => showArchived || !p.isArchived);
@@ -233,6 +404,10 @@ function ManagerProducts() {
                     setFormOpen(true);
                   }}
                   onArchive={(product) => void handleArchive(product)}
+                  onStockAdjust={(product) => {
+                    setStockProduct(product);
+                    setStockOpen(true);
+                  }}
                 />
               ))}
             </div>
@@ -266,6 +441,13 @@ function ManagerProducts() {
         </div>
         <FilterPanel f={f} />
       </SlideOver>
+
+      <StockDrawer
+        open={stockOpen}
+        onClose={() => setStockOpen(false)}
+        product={stockProduct!}
+        who={{ id: user?.id ?? 0, name: user?.fullName ?? 'Unknown' }}
+      />
 
       <ProductForm
         open={formOpen}

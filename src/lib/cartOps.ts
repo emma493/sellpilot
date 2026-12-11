@@ -149,7 +149,10 @@ export async function checkout(
   const now = todayISO();
   let customerId: number | undefined;
 
-  await db.transaction('rw', db.orders, db.products, db.cart, db.workerLogs, db.customers, async () => {
+  await db.transaction(
+    'rw',
+    [db.orders, db.products, db.cart, db.workerLogs, db.customers, db.stockMovements],
+    async () => {
     // Match customers by phone (the real identity in a Ghanaian shop), not by name.
     const name = customerName && customerName.trim() ? customerName.trim() : undefined;
     const rawPhone = customerPhone && customerPhone.trim() ? customerPhone.trim() : undefined;
@@ -221,7 +224,22 @@ export async function checkout(
 
     for (const item of items) {
       const p = await db.products.get(item.productId);
-      if (p) await db.products.update(item.productId, { stock: Math.max(0, (p.stock ?? 0) - item.quantity) });
+      if (p) {
+        const before = p.stock ?? 0;
+        const after = Math.max(0, before - item.quantity);
+        await db.products.update(item.productId, { stock: after });
+        await db.stockMovements.add({
+          productId: item.productId,
+          type: 'sale',
+          delta: -item.quantity,
+          before,
+          after,
+          note: `Sale ${orderNumber}`,
+          userId: workerId,
+          userName: workerName,
+          timestamp: now,
+        });
+      }
     }
     await db.cart.clear();
     await db.workerLogs.add({
