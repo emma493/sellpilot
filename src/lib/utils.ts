@@ -32,3 +32,16 @@ export function initials(name: string): string {
     .join('')
     .toUpperCase();
 }
+
+/** Normalise a Ghanaian phone to canonical 0XXXXXXXXX form.
+ *  '024 123 4567' → '0241234567'
+ *  '+233241234567' → '0241234567'
+ *  '+233 24 123 4567' → '0241234567'
+ */
+export function normalizeGhPhone(phone: string): string {
+  const digits = phone.replace(/\D/g, '');
+  if (digits.startsWith('233') && digits.length === 12) {
+    return '0' + digits.slice(3);
+  }
+  return digits;
+}

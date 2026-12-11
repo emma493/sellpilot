@@ -1,4 +1,5 @@
 import Dexie, { type Table } from 'dexie';
+import { normalizeGhPhone } from './utils';
 
 export type Role = 'Manager' | 'Worker';
 export type ActionType = 'LOGIN' | 'SALE_COMPLETED' | 'CART_UPDATED' | 'ORDER_CANCELLED';
@@ -223,6 +224,20 @@ class SellPilotDB extends Dexie {
               orderCount: 0,
               lastPurchase: undefined,
             });
+          }
+        }
+
+        // Normalise every stored phone to canonical 0XXXXXXXXX form.
+        for (const c of customers) {
+          const normalized = c.phone ? normalizeGhPhone(c.phone) : c.phone;
+          if (normalized !== c.phone) {
+            await tx.table('customers').update(c.id!, { phone: normalized });
+          }
+        }
+        for (const o of orders) {
+          const normalized = o.customerPhone ? normalizeGhPhone(o.customerPhone) : o.customerPhone;
+          if (normalized !== o.customerPhone) {
+            await tx.table('orders').update(o.id!, { customerPhone: normalized });
           }
         }
       });

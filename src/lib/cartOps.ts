@@ -1,6 +1,6 @@
 import { toast } from 'sonner';
 import { db, type OrderItem, type Product } from './db';
-import { nextOrderNumber, todayISO } from './utils';
+import { nextOrderNumber, todayISO, normalizeGhPhone } from './utils';
 
 export function clampPct(n: number): number {
   if (Number.isNaN(n)) return 0;
@@ -123,24 +123,36 @@ export async function checkout(
   let customerId: number | undefined;
 
   await db.transaction('rw', db.orders, db.products, db.cart, db.workerLogs, db.customers, async () => {
-    // Resolve/create the customer inside the transaction so a failed sale
-    // never leaves an orphan customer record.
-    if (customerName && customerName.trim()) {
-      const name = customerName.trim();
-      const existingCustomer = await db.customers.where('name').equals(name).first();
+    // Match customers by phone (the real identity in a Ghanaian shop), not by name.
+    const name = customerName && customerName.trim() ? customerName.trim() : undefined;
+    const normalizedPhone =
+      customerPhone && customerPhone.trim() ? normalizeGhPhone(customerPhone.trim()) : undefined;
+
+    if (normalizedPhone) {
+      const existingCustomer = await db.customers
+        .where('phone')
+        .equals(normalizedPhone)
+        .first();
       if (existingCustomer) {
         customerId = existingCustomer.id;
-      } else {
+        // Only fill the name if it was blank.
+        if (!existingCustomer.name && name) {
+          await db.customers.update(existingCustomer.id!, { name });
+        }
+      } else if (name) {
+        // No nameless-phone customers: create only when we have a name.
         const result = await db.customers.add({
           name,
-          phone: customerPhone || '',
+          phone: normalizedPhone,
           totalSpend: 0,
           orderCount: 0,
           createdAt: now,
         });
         customerId = result;
       }
+      // Phone given but no name and no existing record → walk-in, no customerId.
     }
+    // No phone given → walk-in, no customerId, no customer record created.
 
     await db.orders.add({
       orderNumber,
