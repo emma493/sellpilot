@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Plus } from 'lucide-react';
+import { Archive, Edit2, Plus } from 'lucide-react';
 import type { Product } from '../lib/db';
 import { productImageSrc, placeholderSVG } from '../lib/images';
 import { cn, money } from '../lib/utils';
@@ -9,10 +9,14 @@ export default function ProductCard({
   product,
   index,
   onAdd,
+  onEdit,
+  onArchive,
 }: {
   product: Product;
   index: number;
   onAdd: () => void;
+  onEdit?: (product: Product) => void;
+  onArchive?: (product: Product) => void;
 }) {
   const [err, setErr] = useState(false);
   const out = (product.stock ?? 0) <= 0;
@@ -88,6 +92,36 @@ export default function ProductCard({
             <Plus size={17} strokeWidth={2.5} />
           </button>
         </div>
+        {(onEdit || onArchive) && (
+          <div className="flex gap-2 mt-2">
+            {onEdit && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onEdit(product);
+                }}
+                title="Edit product"
+                className="flex-1 h-9 rounded-full bg-[#F3F4F6] text-[11px] font-bold text-ink transition hover:bg-brand-50 hover:text-white flex items-center justify-center gap-1.5"
+              >
+                <Edit2 size={12} />
+                <span>Edit</span>
+              </button>
+            )}
+            {onArchive && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onArchive(product);
+                }}
+                title="Archive product"
+                className="flex-1 h-9 rounded-full bg-red-50 text-[11px] font-bold text-red-600 transition hover:bg-red-100 flex items-center justify-center gap-1.5"
+              >
+                <Archive size={12} />
+                <span>Archive</span>
+              </button>
+            )}
+          </div>
+        )}
         {low && (
           <p className="mt-1 text-[11px] font-bold text-red-500">Only {product.stock} left in stock</p>
         )}

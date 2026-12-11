@@ -38,7 +38,8 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
 
-  const products = useLiveQuery(() => db.products.orderBy('name').toArray(), []);
+  const productsRaw = useLiveQuery(() => db.products.orderBy('name').toArray(), []);
+  const products = productsRaw ? productsRaw.filter((p) => !p.isArchived) : [];
   const taxSetting = useLiveQuery(() => db.settings.where('key').equals('defaultTaxPct').first(), []);
 
   useEffect(() => {

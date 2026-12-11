@@ -48,7 +48,8 @@ export function matchesQuery(p: Product, q: string): boolean {
 
 /** Shared catalog filter state (Jumia-style): brand tabs + search + advanced filters + sort. */
 export function useProductFilters(products: Product[] | undefined) {
-  const list = products ?? [];
+  // Archived products are hidden from the catalog; filter in JS (booleans are not indexed).
+  const list = (products ?? []).filter((p) => !p.isArchived);
   const [brand, setBrand] = useState('All');
   const [query, setQuery] = useState('');
   const [minPrice, setMinPrice] = useState<number | null>(null);

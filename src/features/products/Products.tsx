@@ -2,8 +2,9 @@ import { useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Plus } from 'lucide-react';
 import { toast } from 'sonner';
-import { db } from '../../lib/db';
+import { db, type Product } from '../../lib/db';
 import ProductCard from '../../components/ProductCard';
+import ProductForm from './ProductForm';
 import {
   BrandTabs,
   EmptyState,
@@ -21,15 +22,114 @@ import FilterPanel from '../catalog/FilterPanel';
 
 function ManagerProducts() {
   const products = useLiveQuery(() => db.products.orderBy('name').toArray(), []);
-  const f = useProductFilters(products);
+  const [showArchived, setShowArchived] = useState(false);
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingProduct, setEditingProduct] = useState<{ id: number; name: string } | null>(null);
+
+  // Hide archived products by default; manager can opt in with the toggle.
+  const visibleProducts = (products ?? []).filter((p) => showArchived || !p.isArchived);
+  const f = useProductFilters(visibleProducts);
   const [filterOpen, setFilterOpen] = useState(false);
+
+  async function handleSave(values: {
+    name: string;
+    brand: string;
+    model: string;
+    specs: string;
+    color: string;
+    category: string;
+    price: number;
+    originalPrice: number;
+    costPrice?: number;
+    stock: number;
+    imageBlob?: Blob;
+    imageUrl?: string;
+    lowStockThreshold: number;
+    tracksImei: boolean;
+    isArchived: boolean;
+  }) {
+    try {
+      if (editingProduct) {
+        const existing = await db.products.get(editingProduct.id);
+        if (existing) {
+          const updates: Record<string, unknown> = {
+            name: values.name,
+            brand: values.brand,
+            model: values.model,
+            specs: values.specs,
+            color: values.color,
+            category: values.category,
+            price: values.price,
+            originalPrice: values.originalPrice,
+            costPrice: values.costPrice,
+            stock: values.stock,
+            lowStockThreshold: values.lowStockThreshold,
+            tracksImei: values.tracksImei,
+            isArchived: values.isArchived,
+          };
+          if (values.imageBlob) {
+            updates.imageBlob = values.imageBlob;
+            updates.imageUrl = undefined;
+          } else if (values.imageUrl) {
+            updates.imageUrl = values.imageUrl;
+          }
+          await db.products.update(editingProduct.id, updates);
+          toast.success('Product updated');
+        }
+      } else {
+        await db.products.add({
+          name: values.name,
+          brand: values.brand,
+          model: values.model,
+          specs: values.specs,
+          color: values.color,
+          category: values.category,
+          price: values.price,
+          originalPrice: values.originalPrice,
+          costPrice: values.costPrice,
+          stock: values.stock,
+          imageBlob: values.imageBlob,
+          imageUrl: values.imageUrl,
+          isPopular: false,
+          createdAt: new Date().toISOString(),
+          lowStockThreshold: values.lowStockThreshold,
+          tracksImei: values.tracksImei,
+          isArchived: values.isArchived,
+        });
+        toast.success('Product added');
+      }
+    } catch {
+      toast.error('Failed to save product');
+    } finally {
+      setFormOpen(false);
+      setEditingProduct(null);
+    }
+  }
+
+  async function handleArchive(product: Product) {
+    if (product.id == null) return;
+    const allOrders = await db.orders.toArray();
+    const usedInOrder = allOrders.some((o) => o.items.some((i) => i.productId === product.id));
+    const movements = await db.stockMovements.where('productId').equals(product.id).count();
+    if (usedInOrder || movements > 0) {
+      await db.products.update(product.id, { isArchived: true });
+      toast.success('Product archived');
+    } else {
+      if (window.confirm(`Delete "${product.name}"? This cannot be undone.`)) {
+        await db.products.delete(product.id);
+        toast.success('Product deleted');
+      }
+    }
+  }
 
   return (
     <div className="mx-auto max-w-7xl">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-[22px] font-bold tracking-tight text-ink">Products</h1>
-          <p className="text-[13px] text-muted">{products?.length ?? 0} phones in catalog</p>
+          <p className="text-[13px] text-muted">
+            {visibleProducts.length} phones in catalog{showArchived ? ' (incl. archived)' : ''}
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <SearchInput
@@ -47,14 +147,29 @@ function ManagerProducts() {
           <span className="hidden sm:inline">
             <SortSelect value={f.sort} onChange={f.setSort} options={SORT_OPTIONS} />
           </span>
-          <GradientButton>
+          <GradientButton onClick={() => setFormOpen(true)}>
             <Plus size={15} strokeWidth={2.5} /> Add New Product
           </GradientButton>
+          {showArchived ? (
+            <button
+              onClick={() => setShowArchived(false)}
+              className="h-10 rounded-full bg-red-50 px-3 text-[12px] font-bold text-red-600 transition hover:bg-red-100"
+            >
+              Hide archived
+            </button>
+          ) : (
+            <button
+              onClick={() => setShowArchived(true)}
+              className="h-10 rounded-full bg-[#F3F4F6] px-3 text-[12px] font-bold text-ink transition hover:bg-[#E9EBEF]"
+            >
+              Show archived
+            </button>
+          )}
         </div>
       </div>
 
       <div className="mt-4">
-        <BrandTabs brands={f.brands} active={f.brand} onChange={f.setBrand} total={products?.length ?? 0} />
+        <BrandTabs brands={f.brands} active={f.brand} onChange={f.setBrand} total={visibleProducts.length} />
       </div>
 
       {f.chips.length > 0 && (
@@ -113,6 +228,11 @@ function ManagerProducts() {
                   product={p}
                   index={i}
                   onAdd={() => toast.info('Managers cannot sell — this catalog is read-only.')}
+                  onEdit={(product) => {
+                    setEditingProduct({ id: product.id!, name: product.name });
+                    setFormOpen(true);
+                  }}
+                  onArchive={(product) => void handleArchive(product)}
                 />
               ))}
             </div>
@@ -146,6 +266,13 @@ function ManagerProducts() {
         </div>
         <FilterPanel f={f} />
       </SlideOver>
+
+      <ProductForm
+        open={formOpen}
+        onClose={() => setFormOpen(false)}
+        product={editingProduct ? (products ?? []).find((p) => p.id === editingProduct.id) : undefined}
+        onSave={handleSave}
+      />
     </div>
   );
 }
