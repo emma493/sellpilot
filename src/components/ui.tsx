@@ -1,0 +1,250 @@
+import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from 'react';
+import { Search, SlidersHorizontal, Star, X } from 'lucide-react';
+import { cn } from '../lib/utils';
+
+export function SearchInput({ className, ...props }: InputHTMLAttributes<HTMLInputElement>) {
+  return (
+    <div className={cn('relative', className)}>
+      <Search size={15} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-faint" />
+      <input
+        {...props}
+        className="h-10 w-full rounded-full bg-[#F9FAFB] pl-10 pr-4 text-[13px] text-ink placeholder:text-faint outline-none ring-brand-600/0 transition focus:bg-white focus:ring-2 focus:ring-brand-100"
+      />
+    </div>
+  );
+}
+
+export function FilterButton({ onClick, label = 'Filter' }: { onClick?: () => void; label?: string }) {
+  return (
+    <button
+      onClick={onClick}
+      className="flex h-10 shrink-0 items-center gap-1.5 rounded-full border border-[#F3F4F6] bg-white px-4 text-[13px] font-medium text-ink transition hover:border-brand-200 hover:bg-brand-50"
+    >
+      {label}
+      <SlidersHorizontal size={13} className="text-muted" />
+    </button>
+  );
+}
+
+export function GradientButton({ className, children, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { children: ReactNode }) {
+  return (
+    <button
+      {...props}
+      className={cn(
+        'flex h-10 items-center justify-center gap-1.5 rounded-full bg-gradient-to-br from-[#FF7A00] to-[#FF4D00] px-5 text-[13px] font-bold text-white shadow-glow transition hover:brightness-105 active:scale-[0.98] disabled:opacity-60',
+        className,
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
+export function CategoryPill({ active, children, onClick }: { active?: boolean; children: ReactNode; onClick?: () => void }) {
+  return (
+    <button
+      onClick={onClick}
+      className={cn(
+        'h-9 shrink-0 rounded-full px-4 text-[13px] font-medium transition',
+        active ? 'bg-ink font-semibold text-white' : 'bg-[#F3F4F6] text-[#4B5563] hover:bg-[#E9EBEF]',
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** Scrollable brand tab bar (Jumia-style): All + every brand with counts. */
+export function BrandTabs({
+  brands,
+  active,
+  onChange,
+  total,
+}: {
+  brands: Array<{ name: string; count: number }>;
+  active: string;
+  onChange: (brand: string) => void;
+  total: number;
+}) {
+  const tabs = [{ name: 'All', count: total }, ...brands];
+  return (
+    <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar" role="tablist" aria-label="Phone brands">
+      {tabs.map((t) => (
+        <button
+          key={t.name}
+          role="tab"
+          aria-selected={active === t.name}
+          onClick={() => onChange(t.name)}
+          className={cn(
+            'flex h-9 shrink-0 items-center gap-1.5 rounded-full px-4 text-[13px] font-medium transition',
+            active === t.name ? 'bg-ink font-semibold text-white' : 'bg-[#F3F4F6] text-[#4B5563] hover:bg-[#E9EBEF]',
+          )}
+        >
+          {t.name}
+          <span
+            className={cn(
+              'rounded-full px-1.5 py-0.5 text-[10px] font-bold',
+              active === t.name ? 'bg-white/20 text-white' : 'bg-white text-faint',
+            )}
+          >
+            {t.count}
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Orange discount badge (Jumia-style `-18%`). */
+export function DiscountBadge({ pct }: { pct: number }) {
+  if (pct <= 0) return null;
+  return (
+    <span className="rounded-md bg-brand-600 px-1.5 py-0.5 text-[11px] font-extrabold text-white shadow-soft">
+      -{pct}%
+    </span>
+  );
+}
+
+/** Star rating row with review count. */
+export function RatingStars({ rating, count, className }: { rating: number; count?: number; className?: string }) {
+  return (
+    <span className={cn('inline-flex items-center gap-1', className)}>
+      <span className="inline-flex items-center gap-0.5" aria-label={`Rated ${rating} out of 5`}>
+        {[1, 2, 3, 4, 5].map((i) => (
+          <Star
+            key={i}
+            size={11}
+            className={i <= Math.round(rating) ? 'fill-amber-400 text-amber-400' : 'fill-gray-200 text-gray-200'}
+          />
+        ))}
+      </span>
+      {count != null && count > 0 && <span className="text-[11px] text-faint">({count.toLocaleString()})</span>}
+    </span>
+  );
+}
+
+/** Native sort dropdown styled as a pill. */
+export function SortSelect<T extends string>({
+  value,
+  onChange,
+  options,
+}: {
+  value: T;
+  onChange: (v: T) => void;
+  options: Array<{ value: T; label: string }>;
+}) {
+  return (
+    <label className="flex h-10 shrink-0 items-center gap-1.5 rounded-full border border-[#F3F4F6] bg-white px-4 text-[13px] font-medium text-ink">
+      <span className="hidden text-muted sm:inline">Sort by:</span>
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value as T)}
+        className="max-w-[150px] cursor-pointer bg-transparent font-semibold outline-none"
+        aria-label="Sort products"
+      >
+        {options.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+/** Right slide-over shell used for filters on mobile (and anything else). */
+export function SlideOver({
+  open,
+  onClose,
+  title,
+  children,
+  footer,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  children: ReactNode;
+  footer?: ReactNode;
+}) {
+  if (!open) return null;
+  return (
+    <div className="fixed inset-0 z-40" role="dialog" aria-modal="true" aria-label={title}>
+      <div className="absolute inset-0 bg-black/40" onClick={onClose} />
+      <div className="absolute inset-y-0 right-0 flex w-[400px] max-w-[92vw] flex-col rounded-l-[24px] bg-white shadow-shell">
+        <div className="flex items-center justify-between border-b border-[#F3F4F6] px-5 py-4">
+          <h3 className="text-[16px] font-bold text-ink">{title}</h3>
+          <button
+            onClick={onClose}
+            title="Close"
+            className="grid h-9 w-9 place-items-center rounded-full bg-[#F3F4F6] text-ink transition hover:bg-[#E9EBEF]"
+          >
+            <X size={16} />
+          </button>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 thin-scroll">{children}</div>
+        {footer && <div className="border-t border-[#F3F4F6] p-4">{footer}</div>}
+      </div>
+    </div>
+  );
+}
+
+/** Removable active-filter chips row. */
+export function FilterChips({
+  chips,
+  onClearAll,
+}: {
+  chips: Array<{ key: string; label: string; clear: () => void }>;
+  onClearAll: () => void;
+}) {
+  if (chips.length === 0) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {chips.map((c) => (
+        <button
+          key={c.key}
+          onClick={c.clear}
+          title={`Remove filter ${c.label}`}
+          className="flex items-center gap-1 rounded-full bg-ink py-1 pl-3 pr-2 text-[12px] font-semibold text-white transition hover:brightness-125"
+        >
+          {c.label}
+          <X size={12} />
+        </button>
+      ))}
+      <button onClick={onClearAll} className="text-[12px] font-bold text-brand-600 hover:underline">
+        Clear all
+      </button>
+    </div>
+  );
+}
+
+export function MetricCard({ label, value, sub, icon, tint }: { label: string; value: string; sub: string; icon: ReactNode; tint: string }) {
+  return (
+    <div className="rounded-[20px] bg-white p-5 shadow-soft">
+      <div className="flex items-center justify-between">
+        <p className="text-[13px] font-medium text-muted">{label}</p>
+        <span className={cn('grid h-9 w-9 place-items-center rounded-full', tint)}>{icon}</span>
+      </div>
+      <p className="mt-2 text-[22px] font-bold tracking-tight text-ink">{value}</p>
+      <p className="mt-1 text-xs text-faint">{sub}</p>
+    </div>
+  );
+}
+
+export function StatusBadge({ status }: { status: string }) {
+  const styles =
+    status === 'Completed'
+      ? 'bg-green-50 text-green-600'
+      : status === 'Pending'
+        ? 'bg-yellow-50 text-yellow-600'
+        : 'bg-red-50 text-red-500';
+  return <span className={cn('rounded-full px-2.5 py-1 text-[11px] font-bold', styles)}>{status}</span>;
+}
+
+export function EmptyState({ title, hint }: { title: string; hint: string }) {
+  return (
+    <div className="grid place-items-center rounded-[20px] bg-white px-6 py-16 text-center shadow-soft">
+      <p className="text-[15px] font-bold text-ink">{title}</p>
+      <p className="mt-1 max-w-xs text-[13px] text-muted">{hint}</p>
+    </div>
+  );
+}

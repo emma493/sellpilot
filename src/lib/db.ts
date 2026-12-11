@@ -1,0 +1,181 @@
+import Dexie, { type Table } from 'dexie';
+
+export type Role = 'Manager' | 'Worker';
+export type ActionType = 'LOGIN' | 'SALE_COMPLETED' | 'CART_UPDATED' | 'ORDER_CANCELLED';
+
+export interface User {
+  id?: number;
+  email: string;
+  passwordHash: string;
+  salt: string;
+  role: Role;
+  fullName: string;
+  avatar?: string;
+  isActive: boolean;
+  createdAt: string;
+  lastLogin?: string;
+}
+
+export interface Product {
+  id?: number;
+  name: string;
+  brand: string;
+  model: string;
+  specs: string; // e.g. '8/256'
+  color: string; // e.g. 'Silver'
+  price: number;
+  originalPrice: number;
+  category: string; // Mobile, Grocery, Shoes, Funtiture, Electroic, Sports, Most Purchased
+  stock: number;
+  imageBlob?: Blob;
+  imageUrl?: string; // remote CDN url (used for re-fetch / backup reference)
+  isPopular: boolean;
+  createdAt: string;
+  ramGb?: number;
+  storageGb?: number;
+  rating?: number; // 0-5
+  reviewCount?: number;
+  /** Manager flag from the Image Audit page: this product's photo needs fixing. */
+  imageFlag?: boolean;
+}
+
+export interface CartLine {
+  id?: number;
+  productId: number;
+  quantity: number;
+  selectedSpecs: string;
+  selectedColor: string;
+  /** Per-line discount percent (0-90), grocery1-style. Optional for backwards compat. */
+  discountPct?: number;
+}
+
+export interface ReceiptLine {
+  productId: number;
+  productName: string;
+  quantity: number;
+  unitPrice: number;
+  discountPct: number;
+  subtotal: number;
+}
+
+export interface LastReceipt {
+  orderNumber: string;
+  lines: ReceiptLine[];
+  sub: number;
+  disc: number;
+  tax: number;
+  total: number;
+  tendered: number;
+  change: number;
+  pay: string;
+  cashier: string;
+  ts: string;
+}
+
+export interface OrderItem {
+  productId: number;
+  productName: string;
+  specs: string;
+  color: string;
+  quantity: number;
+  unitPrice: number;
+  subtotal: number;
+}
+
+export type OrderStatus = 'Completed' | 'Pending' | 'Refunded';
+
+export interface Order {
+  id?: number;
+  orderNumber: string;
+  workerId: number;
+  workerName: string;
+  customerId?: number;
+  customerName?: string;
+  customerPhone?: string;
+  items: OrderItem[];
+  subtotal: number;
+  discount: number;
+  totalAmount: number;
+  paymentMethod: string;
+  status: OrderStatus;
+  timestamp: string;
+}
+
+export interface WorkerLog {
+  id?: number;
+  workerId: number;
+  workerName: string;
+  actionType: ActionType;
+  description: string;
+  amount?: number;
+  timestamp: string;
+}
+
+export interface Customer {
+  id?: number;
+  name: string;
+  phone: string;
+  email?: string;
+  totalSpend: number;
+  orderCount: number;
+  lastPurchase?: string;
+  createdAt: string;
+}
+
+export interface Setting {
+  id?: number;
+  key: string;
+  value: string;
+}
+
+class SellPilotDB extends Dexie {
+  users!: Table<User, number>;
+  products!: Table<Product, number>;
+  cart!: Table<CartLine, number>;
+  orders!: Table<Order, number>;
+  workerLogs!: Table<WorkerLog, number>;
+  customers!: Table<Customer, number>;
+  settings!: Table<Setting, number>;
+
+  constructor() {
+    super('SellPilotDB');
+    this.version(1).stores({
+      users: '++id, &email, role, isActive, createdAt',
+      products: '++id, name, brand, category, price, stock',
+      cart: '++id, productId',
+      orders: '++id, orderNumber, workerId, customerId, customerName, customerPhone, timestamp, status',
+      workerLogs: '++id, workerId, timestamp, actionType',
+      customers: '++id, name, phone',
+      settings: '++id, &key',
+    });
+    // v2: filterable spec fields (no index change). Backfills legacy rows.
+    this.version(2)
+      .stores({
+        users: '++id, &email, role, isActive, createdAt',
+        products: '++id, name, brand, category, price, stock',
+        cart: '++id, productId',
+        orders: '++id, orderNumber, workerId, customerId, customerName, customerPhone, timestamp, status',
+        workerLogs: '++id, workerId, timestamp, actionType',
+        customers: '++id, name, phone',
+        settings: '++id, &key',
+      })
+      .upgrade((tx) =>
+        tx
+          .table('products')
+          .toCollection()
+          .modify((p: Record<string, unknown>) => {
+            if (p['ramGb'] == null || p['storageGb'] == null) {
+              const m = /(\d+)\s*\/\s*(\d+)/.exec(String(p['specs'] ?? ''));
+              if (m) {
+                if (p['ramGb'] == null) p['ramGb'] = Number(m[1]);
+                if (p['storageGb'] == null) p['storageGb'] = Number(m[2]);
+              }
+            }
+            if (p['rating'] == null) p['rating'] = 4.2;
+            if (p['reviewCount'] == null) p['reviewCount'] = 0;
+          }),
+      );
+  }
+}
+
+export const db = new SellPilotDB();

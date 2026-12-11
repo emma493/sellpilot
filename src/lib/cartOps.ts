@@ -1,0 +1,183 @@
+import { toast } from 'sonner';
+import { db, type OrderItem, type Product } from './db';
+import { nextOrderNumber, todayISO } from './utils';
+
+export function clampPct(n: number): number {
+  if (Number.isNaN(n)) return 0;
+  return Math.min(90, Math.max(0, n));
+}
+
+/** Line total after per-line discount. */
+export function lineTotal(unitPrice: number, qty: number, discountPct?: number): number {
+  const d = clampPct(Number(discountPct ?? 0));
+  return qty * unitPrice * (1 - d / 100);
+}
+
+export interface CartTotals {
+  sub: number;
+  disc: number;
+  tax: number;
+  total: number;
+}
+
+export function totalsFor(
+  lines: Array<{ unitPrice: number; qty: number; discountPct?: number }>,
+  saleDiscountPct: number,
+  taxPct: number,
+): CartTotals {
+  const sub = lines.reduce((s, l) => s + lineTotal(l.unitPrice, l.qty, l.discountPct), 0);
+  const disc = (sub * clampPct(saleDiscountPct)) / 100;
+  const tax = ((sub - disc) * Math.max(0, Number(taxPct) || 0)) / 100;
+  const total = Math.max(0, sub - disc + tax);
+  return { sub, disc, tax, total };
+}
+
+/** Add a product to the persistent cart (creates or increments the line). */
+export async function addToCart(product: Product): Promise<void> {
+  if (product.id == null) return;
+  const existing = await db.cart.where('productId').equals(product.id).first();
+  if (existing) {
+    await db.cart.update(existing.id!, { quantity: existing.quantity + 1 });
+  } else {
+    await db.cart.add({
+      productId: product.id,
+      quantity: 1,
+      selectedSpecs: product.specs,
+      selectedColor: product.color,
+      discountPct: 0,
+    });
+  }
+}
+
+export async function changeQty(lineId: number, delta: number): Promise<void> {
+  const line = await db.cart.get(lineId);
+  if (!line) return;
+  const next = line.quantity + delta;
+  if (next <= 0) await db.cart.delete(lineId);
+  else await db.cart.update(lineId, { quantity: next });
+}
+
+export async function setLineDiscount(lineId: number, pct: number): Promise<void> {
+  const line = await db.cart.get(lineId);
+  if (!line) return;
+  await db.cart.update(lineId, { discountPct: clampPct(pct) });
+}
+
+/** Checkout: creates order + decrements stock + writes worker log + clears cart. */
+export async function checkout(
+  workerId: number,
+  workerName: string,
+  paymentMethod: string,
+  saleDiscountPct: number,
+  taxPct: number,
+  tendered?: number,
+  customerName?: string,
+  customerPhone?: string,
+): Promise<{ ok: boolean; orderNumber?: string; total?: number; error?: string; customerId?: number }> {
+  const lines = await db.cart.toArray();
+  if (lines.length === 0) return { ok: false, error: 'Cart is empty.' };
+
+  const products = await db.products.bulkGet(lines.map((l) => l.productId));
+  const items: OrderItem[] = [];
+  let subtotal = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const p = products[i];
+    if (!p) continue;
+    if ((p.stock ?? 0) < lines[i].quantity) {
+      toast.error(`Not enough stock for ${p.name}`);
+      return { ok: false, error: `Insufficient stock: ${p.name}` };
+    }
+    const lt = lineTotal(p.price, lines[i].quantity, lines[i].discountPct);
+    subtotal += lt;
+    items.push({
+      productId: p.id!,
+      productName: p.name,
+      specs: lines[i].selectedSpecs,
+      color: lines[i].selectedColor,
+      quantity: lines[i].quantity,
+      unitPrice: p.price,
+      subtotal: Number(lt.toFixed(2)),
+    });
+  }
+
+  if (items.length === 0) return { ok: false, error: 'Cart is empty.' };
+  const { disc, total } = totalsFor(
+    items.map((it, idx) => ({
+      unitPrice: it.unitPrice,
+      qty: it.quantity,
+      discountPct: lines[idx]?.discountPct ?? 0,
+    })),
+    saleDiscountPct,
+    taxPct,
+  );
+  const discount = Number(disc.toFixed(2));
+  const roundedTotal = Number(total.toFixed(2));
+
+  if (paymentMethod === 'Cash' && tendered != null && tendered < roundedTotal) {
+    return { ok: false, error: 'Tendered amount is less than total.' };
+  }
+
+  const orderNumber = nextOrderNumber(await db.orders.count());
+  const now = todayISO();
+  let customerId: number | undefined;
+
+  // If customer details provided, automatically create customer record
+  if (customerName && customerName.trim()) {
+    const existingCustomer = await db.customers.where('name').equals(customerName.trim()).first();
+    if (existingCustomer) {
+      customerId = existingCustomer.id;
+    } else {
+      const result = await db.customers.add({
+        name: customerName.trim(),
+        phone: customerPhone || '',
+        totalSpend: 0,
+        orderCount: 0,
+        createdAt: now,
+      });
+      customerId = result;
+    }
+  }
+
+  await db.transaction('rw', db.orders, db.products, db.cart, db.workerLogs, db.customers, async () => {
+    await db.orders.add({
+      orderNumber,
+      workerId,
+      workerName,
+      customerId,
+      customerName: customerName || undefined,
+      customerPhone: customerPhone || undefined,
+      items,
+      subtotal: Number(subtotal.toFixed(2)),
+      discount,
+      totalAmount: roundedTotal,
+      paymentMethod,
+      status: 'Completed',
+      timestamp: now,
+    });
+    for (const item of items) {
+      const p = await db.products.get(item.productId);
+      if (p) await db.products.update(item.productId, { stock: Math.max(0, (p.stock ?? 0) - item.quantity) });
+    }
+    await db.cart.clear();
+    await db.workerLogs.add({
+      workerId,
+      workerName,
+      actionType: 'SALE_COMPLETED',
+      description: `Processed Order ${orderNumber} for GH₵${roundedTotal.toLocaleString()}`,
+      amount: roundedTotal,
+      timestamp: now,
+    });
+  });
+
+  // Persist tax default for next time (best-effort).
+  try {
+    const existing = await db.settings.where('key').equals('defaultTaxPct').first();
+    if (existing?.id != null) await db.settings.update(existing.id, { value: String(taxPct) });
+    else await db.settings.add({ key: 'defaultTaxPct', value: String(taxPct) });
+  } catch {
+    /* ignore */
+  }
+
+  return { ok: true, orderNumber, total: roundedTotal, customerId };
+}
