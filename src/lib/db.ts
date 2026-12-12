@@ -165,6 +165,21 @@ export interface WorkerLog {
   timestamp: string;
 }
 
+export interface Shift {
+  id?: number;
+  workerId: number;
+  workerName: string;
+  openedAt: string;
+  openingFloat: number;
+  closedAt?: string;
+  countedCash?: number;
+  expectedCash?: number;
+  variance?: number;
+  totalsByMethod?: Record<string, number>;
+  note?: string;
+  status: 'Open' | 'Closed';
+}
+
 export interface StockMovement {
   id?: number;
   productId: number;
@@ -416,6 +431,75 @@ export class SellPilotDB extends Dexie {
           });
         }
       });
+      // v6: Money & business operations — shifts + drawer reconciliation + customer owes.
+      this.version(6)
+        .stores({
+          users: '++id, &email, role, isActive, createdAt',
+          products: '++id, name, brand, category, price, stock, barcode',
+          cart: '++id, productId',
+          orders: '++id, orderNumber, workerId, customerId, customerName, customerPhone, timestamp, status',
+          workerLogs: '++id, workerId, timestamp, actionType',
+          customers: '++id, name, phone, owes',
+          settings: '++id, &key',
+          stockMovements: '++id, productId, type, timestamp',
+          serials: '&imei, productId, status',
+          heldCarts: '++id, heldAt, workerId',
+          shifts: '++id, workerId, status, openedAt, closingFloat',
+        })
+        .upgrade(async (tx) => {
+          // Backfill owes on customers from their unpaid/partial orders.
+          const orders = await tx.table('orders').toArray();
+          const customers = await tx.table('customers').toArray();
+          const customerMap = new Map<number, { id: number; name: string; phone: string; owes: number }>();
+          for (const c of customers) {
+            customerMap.set(c.id!, { id: c.id!, name: c.name, phone: c.phone, owes: 0 });
+          }
+          for (const o of orders) {
+            if (o.status === 'Refunded' || !o.customerId) continue;
+            const cust = customerMap.get(o.customerId!);
+            if (cust) {
+              // If order paymentMethod is Cash and not fully covered by payments, customer owes the difference.
+              const paid = (o.payments ?? []).reduce((sum: number, p: { amount: number }) => sum + p.amount, 0);
+              const owed = Math.max(0, o.totalAmount - paid);
+              // Accumulate per customer.
+              cust.owes = Number((cust.owes + owed).toFixed(2));
+              await tx.table('customers').update(cust.id, { owes: cust.owes });
+            }
+          }
+          // Also ensure every customer row has the owes column (new in v6).
+          for (const c of customers) {
+            if (c.owes === undefined) {
+              await tx.table('customers').update(c.id!, { owes: 0 });
+            }
+          }
+          // Backfill shifts: one open shift per worker from existing orders' timestamps.
+          const allWorkers = await tx.table('users').where('role').equals('Worker').toArray();
+          const existingShiftIds = new Set<number>();
+          const shifts = await tx.table('shifts').toArray();
+          for (const s of shifts) {
+            existingShiftIds.add(s.id!);
+          }
+          for (const w of allWorkers) {
+            // Find the earliest open order for this worker to seed their first shift.
+            const workerOrders = await tx.table('orders')
+              .where('workerId')
+              .equals(w.id)
+              .filter((o) => o.status !== 'Refunded')
+              .toArray();
+            const sorted = workerOrders.sort((a, b) => (a.timestamp ?? '').localeCompare(b.timestamp ?? ''));
+            const firstOrder = sorted.length > 0 ? sorted[0] : undefined;
+            if (firstOrder && !existingShiftIds.has(w.id)) {
+              await tx.table('shifts').add({
+                id: w.id, // use worker id as shift id for simplicity
+                workerId: w.id,
+                workerName: w.fullName,
+                openedAt: firstOrder.timestamp,
+                status: 'Open',
+                openingFloat: 0,
+              });
+            }
+          }
+        });
   }
 }
 
