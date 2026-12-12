@@ -4,20 +4,19 @@ import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis
 import { Trophy } from 'lucide-react';
 import { db } from '../../lib/db';
 import { money, filterOrdersByDate } from '../../lib/reports';
+import { useDateRange } from '../../components/ui';
 
 const BRAND_COLORS = ['#FF5C00', '#111827', '#7C3AED', '#0EA5E9', '#10B981', '#F43F5E'];
 
 export default function Analytics() {
-  const now = new Date();
-  const startOfWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay() + 1).toISOString();
-  const endOfWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay() + 7).toISOString();
-  const orders = useLiveQuery(() => db.orders.where('timestamp').between(startOfWeek, endOfWeek, true, true).toArray(), []);
+  const { from, to, presets } = useDateRange();
+  const orders = useLiveQuery(() => db.orders.where('timestamp').between(format(startOfDay(from), 'yyyy-MM-dd'), format(endOfDay(to), 'yyyy-MM-dd'), true, true).toArray(), []);
   const products = useLiveQuery(() => db.products.toArray(), []);
 
   const brandStats = useMemo(() => {
     const rev = new Map<string, { revenue: number; qty: number }>();
     const nameToBrand = new Map((products ?? []).map((p) => [p.name, p.brand]));
-    const list = filterOrdersByDate(orders ?? [], startOfWeek, endOfWeek);
+    const list = filterOrdersByDate(orders ?? [], startOfDay(from), endOfDay(to));
     for (const o of list) {
       if (o.status === 'Refunded') continue;
       for (const i of o.items) {
@@ -35,7 +34,7 @@ export default function Analytics() {
 
   const leaderboard = useMemo(() => {
     const map = new Map<number, { name: string; revenue: number; phones: number; orders: number }>();
-    const list = filterOrdersByDate(orders ?? [], startOfWeek, endOfWeek);
+    const list = filterOrdersByDate(orders ?? [], startOfDay(from), endOfDay(to));
     for (const o of list) {
       if (o.status === 'Refunded') continue;
       const cur = map.get(o.workerId) ?? { name: o.workerName, revenue: 0, phones: 0, orders: 0 };
@@ -60,9 +59,9 @@ export default function Analytics() {
   return (
     <div className="mx-auto max-w-6xl">
       <h1 className="text-[22px] font-bold tracking-tight text-ink">Analytics</h1>
-
+      <DateRangePicker />
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
-        <div className="rounded-[20px] bg-white p-5 shadow-soft">
+        <div className="rounded-[20x] bg-white p-5 shadow-soft">
           <p className="text-[15px] font-bold text-ink">Revenue by brand</p>
           <p className="text-xs text-faint">Completed sales only</p>
           <div className="mt-3 h-64">
@@ -86,7 +85,7 @@ export default function Analytics() {
           </div>
         </div>
 
-        <div className="rounded-[20px] bg-white p-5 shadow-soft">
+        <div className="rounded-[20x] bg-white p-5 shadow-soft">
           <p className="flex items-center gap-2 text-[15px] font-bold text-ink"><Trophy size={16} className="text-brand-600" /> Worker sales leaderboard</p>
           <div className="mt-3 space-y-2.5">
             {leaderboard.length === 0 && <p className="text-[13px] text-faint">Rankings appear after the first sale.</p>}
@@ -101,23 +100,21 @@ export default function Analytics() {
                 </div>
                 <p className="text-[13px] font-extrabold text-ink">{money(w.revenue)}</p>
               </div>
-            ))}
-          </div>
+            ))
+          )}
         </div>
       </div>
 
-      <div className="mt-4 overflow-hidden rounded-[20px] bg-white shadow-soft">
+      <div className="mt-4 overflow-hidden rounded-[20x] bg-white shadow-soft">
         <p className="px-5 pt-5 text-[15px] font-bold text-ink">Product margins</p>
         <p className="px-5 text-xs text-faint">Discount depth per model (original vs current price)</p>
         <div className="overflow-x-auto p-2">
           <table className="w-full min-w-[560px] text-left text-[13px]">
             <thead>
-              <tr className="text-muted">
-                {['Model', 'Current', 'Original', 'Discount', 'Depth'].map((h) => (
-                  <th key={h} className="px-4 py-3 font-semibold">{h}</th>
-                ))}
-              </tr>
-            </thead>
+              {['Model', 'Current', 'Original', 'Discount', 'Depth'].map((h) => (
+                <th key={h} className="px-4 py-3 font-semibold">{h}</th>
+              ))
+            )}
             <tbody>
               {marginRows.map((r) => (
                 <tr key={r.name} className="border-t border-[#F9FAFB]">
@@ -134,7 +131,8 @@ export default function Analytics() {
                     </div>
                   </td>
                 </tr>
-              ))}
+              ))
+            )}
             </tbody>
           </table>
         </div>

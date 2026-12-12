@@ -4,13 +4,12 @@ import { Package, Receipt, Users, Wallet } from 'lucide-react';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { db } from '../../lib/db';
 import { money, filterOrdersByDate } from '../../lib/reports';
+import { useDateRange } from '../../components/ui';
 import { MetricCard } from '../../components/ui';
 
 export default function Dashboard() {
-  const now = new Date();
-  const startOfWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay() + 1).toISOString();
-  const endOfWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay() + 7).toISOString();
-  const orders = useLiveQuery(() => db.orders.where('timestamp').between(startOfWeek, endOfWeek, true, true).toArray(), []);
+  const { from, to, presets } = useDateRange();
+  const orders = useLiveQuery(() => db.orders.where('timestamp').between(format(startOfDay(from), 'yyyy-MM-dd'), format(endOfDay(to), 'yyyy-MM-dd'), true, true).toArray(), []);
   const products = useLiveQuery(() => db.products.toArray(), []);
   const users = useLiveQuery(() => db.users.toArray(), []);
   const logs = useLiveQuery(() => db.workerLogs.orderBy('timestamp').reverse().limit(8).toArray(), []);
@@ -56,7 +55,7 @@ export default function Dashboard() {
   return (
     <div className="mx-auto max-w-6xl">
       <h1 className="text-[22px] font-bold tracking-tight text-ink">Dashboard</h1>
-
+      <DateRangePicker />
       <div className="mt-4 grid grid-cols-2 gap-4 lg:grid-cols-4">
         <MetricCard label="Total Sales" value={money(stats.revenue)} sub="Completed revenue" icon={<Wallet size={16} />} tint="bg-brand-50 text-brand-600" />
         <MetricCard label="Total Orders" value={String(stats.orderCount)} sub="All time orders" icon={<Receipt size={16} />} tint="bg-blue-50 text-blue-600" />
@@ -65,7 +64,7 @@ export default function Dashboard() {
       </div>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-3">
-        <div className="rounded-[20px] bg-white p-5 shadow-soft lg:col-span-2">
+        <div className="rounded-[20x] bg-white p-5 shadow-soft lg:col-span-2">
           <p className="text-[15px] font-bold text-ink">Revenue trend</p>
           <p className="text-xs text-faint">Daily completed sales</p>
           <div className="mt-3 h-56">
@@ -91,7 +90,7 @@ export default function Dashboard() {
           </div>
         </div>
 
-        <div className="rounded-[20px] bg-white p-5 shadow-soft">
+        <div className="rounded-[20x] bg-white p-5 shadow-soft">
           <p className="text-[15px] font-bold text-ink">Top selling models</p>
           <div className="mt-3 space-y-3">
             {topModels.length === 0 && <p className="text-[13px] text-faint">No sales data yet.</p>}
@@ -118,7 +117,7 @@ export default function Dashboard() {
         </div>
       </div>
 
-      <div className="mt-4 rounded-[20px] bg-white p-5 shadow-soft">
+      <div className="mt-4 rounded-[20x] bg-white p-5 shadow-soft">
         <p className="text-[15px] font-bold text-ink">Recent activity</p>
         <div className="mt-3 space-y-2.5">
           {(logs ?? []).length === 0 && <p className="text-[13px] text-faint">Worker sign-ins and sales will stream here.</p>}
@@ -127,7 +126,8 @@ export default function Dashboard() {
               <span className="text-ink"><span className="font-bold">{l.workerName}</span> <span className="text-muted">{l.description}</span></span>
               <span className="shrink-0 text-[11px] text-faint">{new Date(l.timestamp).toLocaleString()}</span>
             </div>
-          ))}
+          ))
+          )}
         </div>
       </div>
     </div>
