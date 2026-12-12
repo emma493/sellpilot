@@ -3,18 +3,21 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { Package, Receipt, Users, Wallet } from 'lucide-react';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { db } from '../../lib/db';
-import { money } from '../../lib/utils';
+import { money, filterOrdersByDate } from '../../lib/reports';
 import { MetricCard } from '../../components/ui';
 
 export default function Dashboard() {
-  const orders = useLiveQuery(() => db.orders.toArray(), []);
+  const now = new Date();
+  const startOfWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay() + 1).toISOString();
+  const endOfWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay() + 7).toISOString();
+  const orders = useLiveQuery(() => db.orders.where('timestamp').between(startOfWeek, endOfWeek, true, true).toArray(), []);
   const products = useLiveQuery(() => db.products.toArray(), []);
   const users = useLiveQuery(() => db.users.toArray(), []);
   const logs = useLiveQuery(() => db.workerLogs.orderBy('timestamp').reverse().limit(8).toArray(), []);
 
   const stats = useMemo(() => {
     const list = orders ?? [];
-    const revenue = list.filter((o) => o.status !== 'Refunded').reduce((s, o) => s + o.totalAmount, 0);
+    const revenue = revenue(list);
     return {
       revenue,
       orderCount: list.length,
@@ -24,8 +27,9 @@ export default function Dashboard() {
   }, [orders, products, users]);
 
   const trend = useMemo(() => {
+    const list = orders ?? [];
     const buckets = new Map<string, number>();
-    for (const o of orders ?? []) {
+    for (const o of list) {
       if (o.status === 'Refunded') continue;
       const day = new Date(o.timestamp).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
       buckets.set(day, (buckets.get(day) ?? 0) + o.totalAmount);

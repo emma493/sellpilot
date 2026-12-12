@@ -3,18 +3,22 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Trophy } from 'lucide-react';
 import { db } from '../../lib/db';
-import { money } from '../../lib/utils';
+import { money, filterOrdersByDate } from '../../lib/reports';
 
 const BRAND_COLORS = ['#FF5C00', '#111827', '#7C3AED', '#0EA5E9', '#10B981', '#F43F5E'];
 
 export default function Analytics() {
-  const orders = useLiveQuery(() => db.orders.toArray(), []);
+  const now = new Date();
+  const startOfWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay() + 1).toISOString();
+  const endOfWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay() + 7).toISOString();
+  const orders = useLiveQuery(() => db.orders.where('timestamp').between(startOfWeek, endOfWeek, true, true).toArray(), []);
   const products = useLiveQuery(() => db.products.toArray(), []);
 
   const brandStats = useMemo(() => {
     const rev = new Map<string, { revenue: number; qty: number }>();
     const nameToBrand = new Map((products ?? []).map((p) => [p.name, p.brand]));
-    for (const o of orders ?? []) {
+    const list = filterOrdersByDate(orders ?? [], startOfWeek, endOfWeek);
+    for (const o of list) {
       if (o.status === 'Refunded') continue;
       for (const i of o.items) {
         const brand = nameToBrand.get(i.productName) ?? 'Other';
@@ -31,7 +35,8 @@ export default function Analytics() {
 
   const leaderboard = useMemo(() => {
     const map = new Map<number, { name: string; revenue: number; phones: number; orders: number }>();
-    for (const o of orders ?? []) {
+    const list = filterOrdersByDate(orders ?? [], startOfWeek, endOfWeek);
+    for (const o of list) {
       if (o.status === 'Refunded') continue;
       const cur = map.get(o.workerId) ?? { name: o.workerName, revenue: 0, phones: 0, orders: 0 };
       cur.revenue += o.totalAmount;
