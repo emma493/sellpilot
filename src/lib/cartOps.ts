@@ -1,5 +1,5 @@
 import { toast } from 'sonner';
-import { db, type OrderItem, type Product } from './db';
+import { db, type CheckoutInput, type Order, type OrderItem, type Product } from './db';
 import { nextOrderNumber, todayISO, normalizeGhPhone } from './utils';
 
 export function clampPct(n: number): number {
@@ -63,17 +63,17 @@ export async function setLineDiscount(lineId: number, pct: number): Promise<void
   await db.cart.update(lineId, { discountPct: clampPct(pct) });
 }
 
-/** Checkout: creates order + decrements stock + writes worker log + clears cart. */
-export async function checkout(
-  workerId: number,
-  workerName: string,
-  paymentMethod: string,
-  saleDiscountPct: number,
-  taxPct: number,
-  tendered?: number,
-  customerName?: string,
-  customerPhone?: string,
-): Promise<{ ok: boolean; orderNumber?: string; total?: number; error?: string; customerId?: number }> {
+/** Checkout: creates order + decrements stock + writes worker log + clears cart.
+ *
+ * Accepts a single CheckoutInput object. Returns the saved Order on success.
+ * Supports split payments: the payments array lists each method+amount, and
+ * their sum must equal the order total.
+ */
+export async function checkout(input: CheckoutInput):
+  Promise<{ ok: true; order: Order } | { ok: false; error: string }> {
+  const { worker, saleDiscountPct, taxPct, payments, customer } = input;
+  const { id: workerId, name: workerName } = worker;
+
   const lines = await db.cart.toArray();
   if (lines.length === 0) return { ok: false, error: 'Cart is empty.' };
 
@@ -135,144 +135,151 @@ export async function checkout(
     return { ok: false, error: 'Tax rate must be between 0 and 100.' };
   }
 
-  // Validate tendered for cash sales.
-  if (paymentMethod === 'Cash') {
-    const t = tendered == null ? 0 : tendered;
-    if (!Number.isFinite(t) || t < 0) {
-      return { ok: false, error: 'Tendered amount is invalid.' };
-    }
-    if (t < roundedTotal) {
-      return { ok: false, error: 'Tendered amount is less than total.' };
-    }
+  // Validate split payments cover the total.
+  const paidTotal = payments.reduce((s, p) => s + p.amount, 0);
+  if (!Number.isFinite(paidTotal) || paidTotal < 0) {
+    return { ok: false, error: 'Invalid payment amounts.' };
   }
+  if (paidTotal < roundedTotal) {
+    return { ok: false, error: 'Payments do not cover the total.' };
+  }
+
+  // Build payment breakdown record: sum amounts by method.
+  const breakdown: Record<string, number> = {};
+  for (const p of payments) {
+    breakdown[p.method] = (breakdown[p.method] ?? 0) + p.amount;
+  }
+  const paymentMethod = Object.keys(breakdown).join(' + ');
 
   const orderNumber = nextOrderNumber(await db.orders.count());
   const now = todayISO();
   let customerId: number | undefined;
+  let normalizedPhone: string | undefined;
+
+  const name = customer?.name && customer.name.trim() ? customer.name.trim() : undefined;
+  const rawPhone = customer?.phone && customer.phone.trim() ? customer.phone.trim() : undefined;
+
+  if (rawPhone) {
+    const normalized = normalizeGhPhone(rawPhone);
+    if (!normalized) {
+      toast.error('Invalid Ghana phone number. Use format like +233 24 123 4567.');
+      return { ok: false, error: 'Invalid phone number.' };
+    }
+    normalizedPhone = normalized;
+  }
 
   await db.transaction(
     'rw',
     [db.orders, db.products, db.cart, db.workerLogs, db.customers, db.stockMovements, db.serials],
     async () => {
-    // Match customers by phone (the real identity in a Ghanaian shop), not by name.
-    const name = customerName && customerName.trim() ? customerName.trim() : undefined;
-    const rawPhone = customerPhone && customerPhone.trim() ? customerPhone.trim() : undefined;
-
-    let normalizedPhone: string | undefined;
-
-    if (rawPhone) {
-      const normalized = normalizeGhPhone(rawPhone);
-      if (!normalized) {
-        toast.error('Invalid Ghana phone number. Use format like +233 24 123 4567.');
-        return { ok: false, error: 'Invalid phone number.' };
-      }
-      normalizedPhone = normalized;
-    }
-    // No phone given → walk-in, no customerId, no customer record created.
-
-    if (normalizedPhone) {
-      const existingCustomer = await db.customers
-        .where('phone')
-        .equals(normalizedPhone)
-        .first();
-      if (existingCustomer) {
-        customerId = existingCustomer.id;
-        // Only fill the name if it was blank.
-        if (!existingCustomer.name && name) {
-          await db.customers.update(existingCustomer.id!, { name });
-        }
-      } else if (name) {
-        // No nameless-phone customers: create only when we have a name.
-        const result = await db.customers.add({
-          name,
-          phone: normalizedPhone,
-          totalSpend: 0,
-          orderCount: 0,
-          createdAt: now,
-        });
-        customerId = result;
-      }
-      // Phone given but no name and no existing record → walk-in, no customerId.
-    }
-
-    await db.orders.add({
-      orderNumber,
-      workerId,
-      workerName,
-      customerId,
-      customerName: customerName || undefined,
-      customerPhone: normalizedPhone || undefined,
-      items,
-      subtotal: Number(subtotal.toFixed(2)),
-      discount,
-      totalAmount: roundedTotal,
-      paymentMethod,
-      status: 'Completed',
-      timestamp: now,
-    });
-
-    // Credit the customer's lifetime totals.
-    if (customerId != null) {
-      const customer = await db.customers.get(customerId);
-      if (customer) {
-        await db.customers.update(customerId, {
-          totalSpend: Number((customer.totalSpend + roundedTotal).toFixed(2)),
-          orderCount: (customer.orderCount ?? 0) + 1,
-          lastPurchase: now,
-        });
-      }
-    }
-
-    for (const item of items) {
-      const p = await db.products.get(item.productId);
-      if (p) {
-        const before = p.stock ?? 0;
-        let after: number;
-        if (p.tracksImei) {
-          // Mark the selected serials as sold with this order number.
-          const lineImeis = item.imeis ?? [];
-          for (const imei of lineImeis) {
-            const serial = await db.serials.where('imei').equals(imei).first();
-            if (serial && serial.status === 'in_stock') {
-              await db.serials.update(serial.id!, {
-                status: 'sold',
-                orderNumber,
-                soldAt: now,
-              });
-            }
+      // Match customers by phone (the real identity in a Ghanaian shop), not by name.
+      if (normalizedPhone) {
+        const existingCustomer = await db.customers
+          .where('phone')
+          .equals(normalizedPhone)
+          .first();
+        if (existingCustomer) {
+          customerId = existingCustomer.id;
+          // Only fill the name if it was blank.
+          if (!existingCustomer.name && name) {
+            await db.customers.update(existingCustomer.id!, { name });
           }
-          after = await db.serials
-            .where('productId')
-            .equals(item.productId)
-            .filter((s) => s.status === 'in_stock')
-            .count();
-        } else {
-          after = Math.max(0, before - item.quantity);
+        } else if (name) {
+          // No nameless-phone customers: create only when we have a name.
+          const result = await db.customers.add({
+            name,
+            phone: normalizedPhone,
+            totalSpend: 0,
+            orderCount: 0,
+            createdAt: now,
+          });
+          customerId = result;
         }
-        await db.products.update(item.productId, { stock: after });
-        await db.stockMovements.add({
-          productId: item.productId,
-          type: 'sale',
-          delta: -item.quantity,
-          before,
-          after,
-          note: `Sale ${orderNumber}`,
-          userId: workerId,
-          userName: workerName,
-          timestamp: now,
-        });
+        // Phone given but no name and no existing record → walk-in, no customerId.
       }
-    }
-    await db.cart.clear();
-    await db.workerLogs.add({
-      workerId,
-      workerName,
-      actionType: 'SALE_COMPLETED',
-      description: `Processed Order ${orderNumber} for GH₵${roundedTotal.toLocaleString()}`,
-      amount: roundedTotal,
-      timestamp: now,
+
+      const orderToAdd: Omit<Order, 'id'> = {
+        orderNumber,
+        workerId,
+        workerName,
+        customerId,
+        customerName: name || undefined,
+        customerPhone: normalizedPhone || undefined,
+        items,
+        subtotal: Number(subtotal.toFixed(2)),
+        discount,
+        totalAmount: roundedTotal,
+        paymentMethod,
+        paymentBreakdown: breakdown,
+        status: 'Completed',
+        timestamp: now,
+      };
+      await db.orders.add(orderToAdd);
+
+      // Credit the customer's lifetime totals.
+      if (customerId != null) {
+        const customer = await db.customers.get(customerId);
+        if (customer) {
+          await db.customers.update(customerId, {
+            totalSpend: Number((customer.totalSpend + roundedTotal).toFixed(2)),
+            orderCount: (customer.orderCount ?? 0) + 1,
+            lastPurchase: now,
+          });
+        }
+      }
+
+      for (const item of items) {
+        const p = await db.products.get(item.productId);
+        if (p) {
+          const before = p.stock ?? 0;
+          let after: number;
+          if (p.tracksImei) {
+            // Mark the selected serials as sold with this order number.
+            const lineImeis = item.imeis ?? [];
+            for (const imei of lineImeis) {
+              const serial = await db.serials.where('imei').equals(imei).first();
+              if (serial && serial.status === 'in_stock') {
+                await db.serials.update(serial.id!, {
+                  status: 'sold',
+                  orderNumber,
+                  soldAt: now,
+                });
+              }
+            }
+            after = await db.serials
+              .where('productId')
+              .equals(item.productId)
+              .filter((s) => s.status === 'in_stock')
+              .count();
+          } else {
+            after = Math.max(0, before - item.quantity);
+          }
+          await db.products.update(item.productId, { stock: after });
+          await db.stockMovements.add({
+            productId: item.productId,
+            type: 'sale',
+            delta: -item.quantity,
+            before,
+            after,
+            note: `Sale ${orderNumber}`,
+            userId: workerId,
+            userName: workerName,
+            timestamp: now,
+          });
+        }
+      }
+      await db.cart.clear();
+      await db.workerLogs.add({
+        workerId,
+        workerName,
+        actionType: 'SALE_COMPLETED',
+        description: `Processed Order ${orderNumber} for GH₵${roundedTotal.toLocaleString()}`,
+        amount: roundedTotal,
+        timestamp: now,
+      });
+
+      // The order was added above; the caller re-fetches it by orderNumber.
     });
-  });
 
   // Persist tax default for next time (best-effort).
   try {
@@ -283,5 +290,11 @@ export async function checkout(
     /* ignore */
   }
 
-  return { ok: true, orderNumber, total: roundedTotal, customerId };
+  // The transaction returns the saved order; re-fetch to satisfy the return type.
+  const savedOrder = await db.orders.where('orderNumber').equals(orderNumber).first();
+  if (!savedOrder) {
+    // Should never happen, but stay type-safe.
+    return { ok: false, error: 'Order saved but could not be retrieved.' };
+  }
+  return { ok: true, order: savedOrder };
 }

@@ -9,6 +9,31 @@ import ReceiptModal from '../pos/ReceiptModal';
 
 const TABS = ['All Orders', 'Completed', 'Refunded'] as const;
 
+/** Convert a saved Order into a LastReceipt for printing. */
+export function orderToReceipt(o: Order): LastReceipt {
+  return {
+    orderNumber: o.orderNumber,
+    lines: o.items.map((i) => ({
+      productId: i.productId,
+      productName: i.productName,
+      quantity: i.quantity,
+      unitPrice: i.unitPrice,
+      discountPct: 0,
+      subtotal: i.subtotal,
+      imeis: i.imeis,
+    })),
+    sub: o.subtotal,
+    disc: o.discount,
+    tax: Number((o.totalAmount - o.subtotal + o.discount).toFixed(2)),
+    total: o.totalAmount,
+    tendered: o.totalAmount,
+    change: 0,
+    pay: o.paymentMethod,
+    cashier: o.workerName,
+    ts: o.timestamp,
+  };
+}
+
 export default function Orders() {
   const { user } = useAuth();
   const [tab, setTab] = useState<(typeof TABS)[number]>('All Orders');
@@ -117,36 +142,13 @@ export default function Orders() {
     }
   }
 
-  function orderToReceipt(o: Order): LastReceipt {
-    return {
-      orderNumber: o.orderNumber,
-      lines: o.items.map((i) => ({
-        productId: i.productId,
-        productName: i.productName,
-        quantity: i.quantity,
-        unitPrice: i.unitPrice,
-        discountPct: 0,
-        subtotal: i.subtotal,
-      })),
-      sub: o.subtotal,
-      disc: o.discount,
-      tax: Number((o.totalAmount - o.subtotal + o.discount).toFixed(2)),
-      total: o.totalAmount,
-      tendered: o.totalAmount,
-      change: 0,
-      pay: o.paymentMethod,
-      cashier: o.workerName,
-      ts: o.timestamp,
-    };
+// Auto-print when a receipt is queued for printing (after it renders).
+useEffect(() => {
+  if (printReceipt) {
+    const t = setTimeout(() => window.print(), 50);
+    return () => clearTimeout(t);
   }
-
-  // Auto-print when a receipt is queued for printing (after it renders).
-  useEffect(() => {
-    if (printReceipt) {
-      const t = setTimeout(() => window.print(), 50);
-      return () => clearTimeout(t);
-    }
-  }, [printReceipt]);
+}, [printReceipt]);
 
   return (
     <div className="mx-auto max-w-6xl">

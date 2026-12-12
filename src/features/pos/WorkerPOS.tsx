@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { ChevronRight, Plus, ShoppingCart, X, Zap } from 'lucide-react';
 import { toast } from 'sonner';
-import { db, type LastReceipt } from '../../lib/db';
-import { addToCart, changeQty, checkout, setLineDiscount, totalsFor } from '../../lib/cartOps';
+import { db, type LastReceipt, type Payment } from '../../lib/db';
+import { addToCart, changeQty, checkout, setLineDiscount } from '../../lib/cartOps';
 import { money } from '../../lib/utils';
 import ProductCard from '../../components/ProductCard';
+import { orderToReceipt } from '../orders/Orders';
 import {
   BrandTabs,
   EmptyState,
@@ -126,47 +127,24 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
   async function handleCompleteSale() {
     if (!user || detailed.length === 0 || busy) return;
     setBusy(true);
-    // Snapshot lines for the receipt before checkout clears the cart.
-    const snap = detailed.map((d) => ({
-      productId: d.product.id!,
-      productName: d.product.name,
-      quantity: d.line.quantity,
-      unitPrice: d.product.price,
-      discountPct: d.line.discountPct ?? 0,
-      subtotal: 0,
-      imeis: selectedImeis[d.line.id ?? 0] ?? [],
-    }));
-    const t = totalsFor(
-      snap.map((s) => ({ unitPrice: s.unitPrice, qty: s.quantity, discountPct: s.discountPct })),
-      saleDiscount,
-      tax,
-    );
-    snap.forEach((s) => {
-      s.subtotal = Number(
-        (s.quantity * s.unitPrice * (1 - (s.discountPct || 0) / 100)).toFixed(2),
-      );
+    const payments: Payment[] = [{ method: payMethod as Payment['method'], amount: total }];
+    const res = await checkout({
+      worker: { id: user.id!, name: user.fullName, role: user.role },
+      saleDiscountPct: saleDiscount,
+      taxPct: tax,
+      payments,
+      customer: {
+        name: customerName || undefined,
+        phone: customerPhone || undefined,
+      },
     });
-    const res = await checkout(user.id!, user.fullName, payMethod, saleDiscount, tax, tendered, customerName, customerPhone);
     setBusy(false);
     if (res.ok) {
-      const paid = payMethod === 'Cash' ? tendered : Number(t.total.toFixed(2));
-      setReceipt({
-        orderNumber: res.orderNumber!,
-        lines: snap,
-        sub: t.sub,
-        disc: t.disc,
-        tax: t.tax,
-        total: Number(t.total.toFixed(2)),
-        tendered: paid,
-        change: payMethod === 'Cash' ? Math.max(0, paid - Number(t.total.toFixed(2))) : 0,
-        pay: payMethod,
-        cashier: user.fullName,
-        ts: new Date().toISOString(),
-      });
+      setReceipt(orderToReceipt(res.order));
       setCheckoutOpen(false);
       setDrawerOpen(false);
       setSaleDiscount(0);
-      toast.success(`Order ${res.orderNumber} completed`);
+      toast.success(`Order ${res.order.orderNumber} completed`);
     } else {
       toast.error(res.error ?? 'Checkout failed');
     }

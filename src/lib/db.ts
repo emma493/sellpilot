@@ -98,6 +98,19 @@ export interface OrderItem {
 
 export type OrderStatus = 'Completed' | 'Refunded';
 
+export interface Payment {
+  method: 'Cash' | 'Card' | 'Transfer' | 'MoMo';
+  amount: number;
+}
+
+export interface CheckoutInput {
+  worker: { id: number; name: string; role: Role };
+  saleDiscountPct: number;
+  taxPct: number;
+  payments: Payment[];
+  customer?: { name?: string; phone?: string };
+}
+
 export interface Order {
   id?: number;
   orderNumber: string;
@@ -111,6 +124,7 @@ export interface Order {
   discount: number;
   totalAmount: number;
   paymentMethod: string;
+  paymentBreakdown?: Record<string, number>; // e.g. { Cash: 1000, MoMo: 500 }
   status: OrderStatus;
   timestamp: string;
   refundReason?: string;
@@ -152,6 +166,36 @@ export interface Serial {
   soldAt?: string;
 }
 
+export interface HeldCartLine {
+  productId: number;
+  productName: string;
+  specs: string;
+  color: string;
+  quantity: number;
+  unitPrice: number;
+  unitCost?: number;
+  subtotal: number;
+  discountPct?: number;
+  imeis?: string[];
+}
+
+export interface HeldCart {
+  id?: number;
+  workerId: number;
+  workerName: string;
+  customerName?: string;
+  customerPhone?: string;
+  saleDiscountPct: number;
+  taxPct: number;
+  lines: HeldCartLine[];
+  subtotal: number;
+  discount: number;
+  tax: number;
+  total: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Customer {
   id?: number;
   name: string;
@@ -179,6 +223,7 @@ class SellPilotDB extends Dexie {
   settings!: Table<Setting, number>;
   stockMovements!: Table<StockMovement, number>;
   serials!: Table<Serial, number>;
+  heldCarts!: Table<HeldCart, number>;
 
   constructor() {
     super('SellPilotDB');
@@ -318,6 +363,31 @@ class SellPilotDB extends Dexie {
           if (Object.keys(updates).length > 0) {
             await tx.table('products').update(p.id!, updates);
           }
+        }
+      });
+
+    // v5: Phase 3 — split payments (paymentBreakdown on orders) + held carts.
+    // Schema established here; heldCarts table used by Phase 3 held-cart feature.
+    this.version(5)
+      .stores({
+        users: '++id, &email, role, isActive, createdAt',
+        products: '++id, name, brand, category, price, stock',
+        cart: '++id, productId',
+        orders: '++id, orderNumber, workerId, customerId, customerName, customerPhone, timestamp, status',
+        workerLogs: '++id, workerId, timestamp, actionType',
+        customers: '++id, name, phone',
+        settings: '++id, &key',
+        stockMovements: '++id, productId, type, timestamp',
+        serials: '&imei, productId, status',
+        heldCarts: '++id, updatedAt',
+      })
+      .upgrade(async (tx) => {
+        // Backfill paymentBreakdown on existing orders from paymentMethod.
+        const orders = await tx.table('orders').toArray();
+        for (const o of orders) {
+          await tx.table('orders').update(o.id!, {
+            paymentBreakdown: { [o.paymentMethod]: o.totalAmount },
+          });
         }
       });
   }
