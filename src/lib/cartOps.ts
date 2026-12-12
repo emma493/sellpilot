@@ -1,10 +1,34 @@
 import { toast } from 'sonner';
-import { db, type CheckoutInput, type Order, type OrderItem, type Product } from './db';
+import { db, type CheckoutInput, type Order, type OrderItem, type Product, type Role } from './db';
 import { nextOrderNumber, todayISO, normalizeGhPhone } from './utils';
+import { verifyPassword } from './crypto';
 
 export function clampPct(n: number): number {
   if (Number.isNaN(n)) return 0;
   return Math.min(90, Math.max(0, n));
+}
+
+/** Maximum discount percent allowed for a role.
+ *  Reads settings maxDiscountPct.Worker (default 5) and
+ *  maxDiscountPct.Manager (default 90).
+ */
+export async function maxDiscountFor(role: Role): Promise<number> {
+  const key = `maxDiscountPct.${role}`;
+  const s = await db.settings.where('key').equals(key).first();
+  if (s?.value != null) {
+    const v = Number(s.value);
+    if (!Number.isNaN(v)) return Math.min(90, Math.max(0, v));
+  }
+  return role === 'Manager' ? 90 : 5;
+}
+
+/** Validate a manager's credentials for discount override. */
+export async function verifyManager(email: string, password: string): Promise<{ ok: boolean; fullName?: string }> {
+  const u = await db.users.where('email').equals(email.trim().toLowerCase()).first();
+  if (!u || u.role !== 'Manager') return { ok: false };
+  const valid = await verifyPassword(password, u.salt, u.passwordHash);
+  if (!valid) return { ok: false };
+  return { ok: true, fullName: u.fullName };
 }
 
 /** Line total after per-line discount. */
@@ -57,10 +81,61 @@ export async function changeQty(lineId: number, delta: number): Promise<void> {
   else await db.cart.update(lineId, { quantity: next });
 }
 
-export async function setLineDiscount(lineId: number, pct: number): Promise<void> {
+export async function setLineDiscount(
+  lineId: number,
+  pct: number,
+  workerId: number,
+  workerName: string,
+  workerRole: Role,
+  overrideByEmail?: string,
+  overridePassword?: string,
+): Promise<{ applied: number; clamped: boolean; overrideUsed: boolean; needsOverride: boolean }> {
   const line = await db.cart.get(lineId);
-  if (!line) return;
-  await db.cart.update(lineId, { discountPct: clampPct(pct) });
+  if (!line) return { applied: 0, clamped: false, overrideUsed: false, needsOverride: false };
+
+  const maxPct = await maxDiscountFor(workerRole);
+  let applied = clampPct(pct);
+  let clamped = false;
+  let overrideUsed = false;
+  let needsOverride = false;
+
+  if (pct > maxPct) {
+    if (overrideByEmail && overridePassword) {
+      // Manager override: verify credentials, allow up to Manager's max.
+      const mgr = await verifyManager(overrideByEmail, overridePassword);
+      if (mgr.ok && mgr.fullName) {
+        const managerMax = await maxDiscountFor('Manager');
+        applied = clampPct(Math.min(pct, managerMax));
+        overrideUsed = true;
+        workerName = mgr.fullName; // log under the manager's name
+      } else {
+        // Invalid credentials → clamp to worker max.
+        applied = maxPct;
+        clamped = true;
+        toast.error('Invalid manager credentials. Discount clamped.');
+      }
+    } else {
+      applied = maxPct;
+      clamped = true;
+      needsOverride = true;
+      toast.error(`${workerRole === 'Manager' ? 'Managers' : 'Workers'} can discount up to ${maxPct}%`);
+    }
+  }
+
+  await db.cart.update(lineId, { discountPct: applied });
+
+  if (applied > 0) {
+    await db.workerLogs.add({
+      workerId,
+      workerName: overrideUsed ? workerName : workerName,
+      actionType: overrideUsed ? 'DISCOUNT_OVERRIDE' : 'CART_UPDATED',
+      description: `Discount ${applied}% on cart line${overrideUsed ? ` (override by ${workerName})` : ''}`,
+      amount: applied,
+      timestamp: todayISO(),
+    });
+  }
+
+  return { applied, clamped, overrideUsed, needsOverride };
 }
 
 /** Checkout: creates order + decrements stock + writes worker log + clears cart.
@@ -133,6 +208,15 @@ export async function checkout(input: CheckoutInput):
   // Validate tax rate.
   if (!Number.isFinite(taxPct) || taxPct < 0 || taxPct > 100) {
     return { ok: false, error: 'Tax rate must be between 0 and 100.' };
+  }
+
+  // Validate sale discount against role limit.
+  const maxSaleDisc = await maxDiscountFor(worker.role);
+  if (saleDiscountPct > maxSaleDisc) {
+    return {
+      ok: false,
+      error: `Sale discount cannot exceed ${maxSaleDisc}% for ${worker.role}.`,
+    };
   }
 
   // Validate every payment amount > 0.

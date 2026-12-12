@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   BadgePercent,
   Clock,
@@ -8,10 +8,11 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { CartLine, Product } from '../../lib/db';
-import { lineTotal } from '../../lib/cartOps';
+import type { CartLine, Product, Role } from '../../lib/db';
+import { lineTotal, maxDiscountFor } from '../../lib/cartOps';
 import { placeholderSVG, productImageSrc } from '../../lib/images';
 import { cn, money } from '../../lib/utils';
+import { toast } from 'sonner';
 import { listHolds } from '../../lib/heldCartOps';
 
 export interface DetailedLine {
@@ -30,7 +31,12 @@ interface CartPanelProps {
   tax: number;
   setTax: (n: number) => void;
   onQty: (lineId: number, delta: number) => void;
-  onLineDisc: (lineId: number, pct: number) => void;
+  onLineDisc: (
+    lineId: number,
+    pct: number,
+    overrideByEmail?: string,
+    overridePassword?: string,
+  ) => Promise<{ applied: number; clamped: boolean; overrideUsed: boolean; needsOverride: boolean }>;
   onRemove: (lineId: number) => void;
   onClear: () => void;
   onCheckout: () => void;
@@ -44,6 +50,10 @@ interface CartPanelProps {
   holdCount: number;
   onResumeHold: (heldCartId: number) => void;
   onDeleteHold: (heldCartId: number) => void;
+  /** Worker context for discount limits */
+  workerId: number;
+  workerName: string;
+  workerRole: Role;
 }
 
 function LineThumb({ product }: { product: Product }) {
@@ -78,8 +88,47 @@ export default function CartPanel({
   holdCount,
   onResumeHold,
   onDeleteHold,
+  workerRole,
 }: CartPanelProps) {
   const count = detailed.reduce((s, d) => s + d.line.quantity, 0);
+  const [overrideOpen, setOverrideOpen] = useState(false);
+  const [overrideLineId, setOverrideLineId] = useState<number | null>(null);
+  const [overridePct, setOverridePct] = useState(0);
+  const [overrideEmail, setOverrideEmail] = useState('');
+  const [maxSaleDisc, setMaxSaleDisc] = useState(5);
+  const overridePasswordRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    maxDiscountFor(workerRole).then(setMaxSaleDisc);
+  }, [workerRole]);
+
+  async function handleLineDisc(lineId: number, pct: number) {
+    const res = await onLineDisc(lineId, pct);
+    if (res.needsOverride && !res.clamped) {
+      setOverrideLineId(lineId);
+      setOverridePct(pct);
+      setOverrideEmail('');
+      setOverrideOpen(true);
+    }
+  }
+
+  async function applyOverride() {
+    if (!overrideLineId) return;
+    const res = await onLineDisc(
+      overrideLineId,
+      overridePct,
+      overrideEmail,
+      overridePasswordRef.current?.value,
+    );
+    setOverrideOpen(false);
+    setOverrideLineId(null);
+    setOverridePct(0);
+    setOverrideEmail('');
+    if (overridePasswordRef.current) overridePasswordRef.current.value = '';
+    if (res.clamped && !res.overrideUsed) {
+      toast.error('Invalid manager credentials. Discount clamped.');
+    }
+  }
   const [heldOpen, setHeldOpen] = useState(false);
   const [heldCarts, setHeldCarts] = useState<Array<{ id: number; workerName: string; label?: string; heldAt: string; total: number; lineCount: number }>>([]);
 
@@ -229,10 +278,12 @@ export default function CartPanel({
                     <input
                       type="number"
                       min={0}
-                      max={90}
+                      max={maxSaleDisc}
                       value={d.line.discountPct ?? 0}
                       title="Line discount %"
-                      onChange={(e) => d.line.id != null && onLineDisc(d.line.id, Number(e.target.value))}
+                      onChange={(e) =>
+                        d.line.id != null && handleLineDisc(d.line.id, Number(e.target.value) || 0)
+                      }
                       className="h-6 w-14 rounded-full bg-white px-2 text-center text-[11px] font-bold text-ink shadow-soft outline-none"
                     />
                     <span className="text-[11px] text-faint">% off</span>
@@ -257,13 +308,16 @@ export default function CartPanel({
 
       <div className="mt-3 flex gap-2">
         <label className="flex-1 text-xs font-semibold text-muted">
-          Sale disc %
+          Sale disc % (max {maxSaleDisc}%)
           <input
             type="number"
             min={0}
-            max={90}
+            max={maxSaleDisc}
             value={saleDiscount}
-            onChange={(e) => setSaleDiscount(Math.min(90, Math.max(0, Number(e.target.value))))}
+            onChange={(e) => {
+              const v = Math.min(maxSaleDisc, Math.max(0, Number(e.target.value) || 0));
+              setSaleDiscount(v);
+            }}
             className="mt-1 h-10 w-full rounded-2xl bg-[#F3F4F6] px-3 text-[13px] font-bold text-ink outline-none focus:ring-2 focus:ring-brand-100"
           />
         </label>
@@ -394,6 +448,66 @@ export default function CartPanel({
           </div>
         </div>
       </div>
+
+      {/* Manager override dialog */}
+      {overrideOpen && (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-black/40"
+          onClick={() => setOverrideOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-[28px] bg-white p-6 shadow-shell"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-[18px] font-bold text-ink">Manager Override</h3>
+              <button
+                onClick={() => setOverrideOpen(false)}
+                className="rounded-full text-faint hover:text-ink"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-muted">
+              Discount {overridePct}% exceeds your {maxSaleDisc}% limit. Enter manager credentials.
+            </p>
+            <div className="mt-4 space-y-3">
+              <label className="block text-xs font-semibold text-ink mb-1">Manager email</label>
+              <input
+                value={overrideEmail}
+                onChange={(e) => setOverrideEmail(e.target.value)}
+                placeholder="manager@example.com"
+                className="w-full h-10 rounded-2xl bg-[#F9FAFB] px-4 text-[13px] text-ink outline-none focus:ring-2 focus:ring-brand-100"
+              />
+              <label className="block text-xs font-semibold text-ink mb-1">Manager password</label>
+              <input
+                ref={overridePasswordRef}
+                type="password"
+                autoFocus
+                placeholder="••••••••"
+                className="w-full h-10 rounded-2xl bg-[#F9FAFB] px-4 text-[13px] text-ink outline-none focus:ring-2 focus:ring-brand-100"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') applyOverride();
+                }}
+              />
+            </div>
+            <div className="mt-6 flex gap-2">
+              <button
+                onClick={() => setOverrideOpen(false)}
+                className="h-11 flex-1 rounded-full bg-[#F3F4F6] text-[13px] font-bold text-ink transition hover:bg-[#E9EBEF]"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={applyOverride}
+                className="h-11 flex-[2] rounded-full bg-gradient-to-br from-[#FF7A00] to-[#FF4D00] text-[13px] font-bold text-white shadow-glow transition hover:brightness-105"
+              >
+                Authorize
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

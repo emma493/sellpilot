@@ -18,14 +18,20 @@ export default function Settings() {
   const [password, setPassword] = useState('');
   const [logQuery, setLogQuery] = useState('');
   const [promo, setPromo] = useState('12');
+const [maxDiscWorker, setMaxDiscWorker] = useState('5');
+const [maxDiscManager, setMaxDiscManager] = useState('90');
   const fileRef = useRef<HTMLInputElement>(null);
 
   const workers = useLiveQuery(() => db.users.orderBy('createdAt').toArray(), []);
   const logs = useLiveQuery(() => db.workerLogs.orderBy('timestamp').reverse().limit(200).toArray(), []);
   const promoSetting = useLiveQuery(() => db.settings.where('key').equals('promoPct').first());
+  const maxDiscWorkerSetting = useLiveQuery(() => db.settings.where('key').equals('maxDiscountPct.Worker').first());
+  const maxDiscManagerSetting = useLiveQuery(() => db.settings.where('key').equals('maxDiscountPct.Manager').first());
   useEffect(() => {
     if (promoSetting) setPromo(promoSetting.value);
-  }, [promoSetting]);
+    if (maxDiscWorkerSetting) setMaxDiscWorker(maxDiscWorkerSetting.value);
+    if (maxDiscManagerSetting) setMaxDiscManager(maxDiscManagerSetting.value);
+  }, [promoSetting, maxDiscWorkerSetting, maxDiscManagerSetting]);
 
   const salesByWorker = useLiveQuery(async () => {
     const orders = await db.orders.toArray();
@@ -87,6 +93,24 @@ export default function Settings() {
     if (existing?.id != null) await db.settings.update(existing.id, { value: String(v) });
     else await db.settings.add({ key: 'promoPct', value: String(v) });
     toast.success(`Promo set to ${v}%`);
+  }
+
+  async function saveMaxDiscWorker() {
+    const v = Math.min(90, Math.max(0, Number(maxDiscWorker) || 0));
+    const existing = await db.settings.where('key').equals('maxDiscountPct.Worker').first();
+    if (existing?.id != null) await db.settings.update(existing.id, { value: String(v) });
+    else await db.settings.add({ key: 'maxDiscountPct.Worker', value: String(v) });
+    setMaxDiscWorker(String(v));
+    toast.success(`Worker max discount set to ${v}%`);
+  }
+
+  async function saveMaxDiscManager() {
+    const v = Math.min(90, Math.max(0, Number(maxDiscManager) || 0));
+    const existing = await db.settings.where('key').equals('maxDiscountPct.Manager').first();
+    if (existing?.id != null) await db.settings.update(existing.id, { value: String(v) });
+    else await db.settings.add({ key: 'maxDiscountPct.Manager', value: String(v) });
+    setMaxDiscManager(String(v));
+    toast.success(`Manager max discount set to ${v}%`);
   }
 
   async function exportDB() {
@@ -263,6 +287,38 @@ export default function Settings() {
             <div className="mt-3 flex gap-2">
               <input value={promo} onChange={(e) => setPromo(e.target.value)} inputMode="numeric" className="h-11 w-24 rounded-2xl bg-[#F9FAFB] px-4 text-sm outline-none focus:ring-2 focus:ring-brand-100" />
               <button onClick={() => void savePromo()} className="h-11 rounded-full bg-ink px-5 text-[13px] font-bold text-white">Save {promo}%</button>
+            </div>
+          </div>
+          <div className="rounded-[20px] bg-white p-5 shadow-soft">
+            <p className="text-[15px] font-bold text-ink">Max Discount by Role</p>
+            <p className="text-xs text-faint">Workers and Managers have separate discount ceilings</p>
+            <div className="mt-3 flex gap-2">
+              <div className="flex-1">
+                <label className="block text-xs font-semibold text-muted mb-1">Worker max %</label>
+                <input
+                  value={maxDiscWorker}
+                  onChange={(e) => setMaxDiscWorker(e.target.value)}
+                  inputMode="numeric"
+                  className="h-11 w-full rounded-2xl bg-[#F9FAFB] px-4 text-sm outline-none focus:ring-2 focus:ring-brand-100"
+                />
+              </div>
+              <button onClick={() => void saveMaxDiscWorker()} className="h-11 rounded-full bg-ink px-5 text-[13px] font-bold text-white">
+                Save
+              </button>
+            </div>
+            <div className="mt-2 flex gap-2">
+              <div className="flex-1">
+                <label className="block text-xs font-semibold text-muted mb-1">Manager max %</label>
+                <input
+                  value={maxDiscManager}
+                  onChange={(e) => setMaxDiscManager(e.target.value)}
+                  inputMode="numeric"
+                  className="h-11 w-full rounded-2xl bg-[#F9FAFB] px-4 text-sm outline-none focus:ring-2 focus:ring-brand-100"
+                />
+              </div>
+              <button onClick={() => void saveMaxDiscManager()} className="h-11 rounded-full bg-ink px-5 text-[13px] font-bold text-white">
+                Save
+              </button>
             </div>
           </div>
           <div className="rounded-[20px] bg-white p-5 shadow-soft">

@@ -109,6 +109,15 @@ export async function ensureSeeded(): Promise<void> {
   if (!tax) {
     await db.settings.add({ key: 'defaultTaxPct', value: '0' });
   }
+  // 4. Default discount limits
+  const maxDiscWorker = await db.settings.where('key').equals('maxDiscountPct.Worker').first();
+  if (!maxDiscWorker) {
+    await db.settings.add({ key: 'maxDiscountPct.Worker', value: '5' });
+  }
+  const maxDiscManager = await db.settings.where('key').equals('maxDiscountPct.Manager').first();
+  if (!maxDiscManager) {
+    await db.settings.add({ key: 'maxDiscountPct.Manager', value: '90' });
+  }
 }
 
 async function ensureCatalog(): Promise<void> {

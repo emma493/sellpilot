@@ -314,7 +314,9 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
       tax={tax}
       setTax={setTax}
       onQty={(id, delta) => void changeQty(id, delta)}
-      onLineDisc={(id, pct) => void setLineDiscount(id, pct)}
+      onLineDisc={(id, pct, overrideByEmail?, overridePassword?) =>
+        setLineDiscount(id, pct, user!.id!, user!.fullName, user!.role, overrideByEmail, overridePassword)
+      }
       onRemove={(id) => void db.cart.delete(id)}
       onClear={() => void db.cart.clear()}
       onCheckout={openCheckout}
@@ -325,6 +327,9 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
       holdCount={holdCount}
       onResumeHold={handleResumeHold}
       onDeleteHold={handleDeleteHold}
+      workerId={user!.id!}
+      workerName={user!.fullName}
+      workerRole={user!.role}
     />
   );
 

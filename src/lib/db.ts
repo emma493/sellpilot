@@ -2,7 +2,7 @@ import Dexie, { type Table } from 'dexie';
 import { normalizeGhPhone } from './utils';
 
 export type Role = 'Manager' | 'Worker';
-export type ActionType = 'LOGIN' | 'SALE_COMPLETED' | 'CART_UPDATED' | 'ORDER_CANCELLED';
+export type ActionType = 'LOGIN' | 'SALE_COMPLETED' | 'CART_UPDATED' | 'ORDER_CANCELLED' | 'DISCOUNT_OVERRIDE';
 
 export interface User {
   id?: number;
