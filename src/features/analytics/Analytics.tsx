@@ -1,9 +1,9 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Trophy } from 'lucide-react';
 import { db } from '../../lib/db';
-import { money, filterOrdersByDate, netRevenue, grossProfit, netProfit, itemsWithNoCostCount } from '../../lib/reports';
+import { money, filterOrdersByDate, netRevenue, grossProfit, netProfit, itemsWithNoCostCount, workerRevenueByWorker, revenueByBrand, revenueByCategory, revenueByHour } from '../../lib/reports';
 import { useDateRange } from '../../components/ui';
 
 const BRAND_COLORS = ['#FF5C00', '#111827', '#7C3AED', '#0EA5E9', '#10B981', '#F43F5E'];
@@ -80,118 +80,168 @@ export default function Analytics() {
   const noCost = itemsWithNoCostCount(list);
   const margin = netRevenue(list) > 0 ? gp.profit / netRevenue(list) : 0;
 
+  // Build product maps for brand/category lookup
+  const brandProductMap = new Map((products ?? []).map((p) => [p.id, p.brand]));
+  const categoryProductMap = new Map((products ?? []).map((p) => [p.id, p.category]));
+
+  // Worker revenue by worker
+  const workerMetrics = workerRevenueByWorker(list);
+
+  // Brand revenue by brand
+  const brandMetrics = revenueByBrand(list, brandProductMap);
+
+  // Category revenue by category
+  const categoryMetrics = revenueByCategory(list, categoryProductMap);
+
+  // Hourly revenue by hour (0-23)
+  const hourMetrics = revenueByHour(list);
+
+  // Sort helpers - sort by revenue high to low (except hour which is chronological)
+  const sortedWorkers = [...workerMetrics.entries()].sort((a, b) => b[1].revenue - a[1].revenue);
+  const sortedBrands = [...brandMetrics.entries()].sort((a, b) => b[1].revenue - a[1].revenue);
+  const sortedCategories = [...categoryMetrics.entries()].sort((a, b) => b[1].revenue - a[1].revenue);
+  const sortedHours = [...hourMetrics.entries()].sort((a, b) => a[0] - b[0]);
+
+  const [tab, setTab] = useState<'Worker' | 'Brand' | 'Category' | 'Hour'>('Worker');
+
   return (
     <div className="mx-auto max-w-6xl">
       <h1 className="text-[22px] font-bold tracking-tight text-ink">Analytics</h1>
       <DateRangePicker />
-      <div className="mt-4 grid gap-4 lg:grid-cols-2">
-        <div className="rounded-[20x] bg-white p-5 shadow-soft">
-          <p className="text-[15px] font-bold text-ink">Revenue by brand</p>
-          <p className="text-xs text-faint">Completed sales only</p>
-          <div className="mt-3 h-64">
-            {brandStats.length === 0 ? (
-              <p className="grid h-full place-items-center text-[13px] text-faint">No sales yet.</p>
+
+      <div className="mt-4 flex border-b border-[#EEE]">
+        <button
+          onClick={() => setTab('Worker')}
+          className={tab === 'Worker' ? 'bg-brand-50 text-brand-600 border-b-2 border-brand-600' : 'text-[#374151] border-b'}
+        >
+          Worker
+        </button>
+        <button
+          onClick={() => setTab('Brand')}
+          className={tab === 'Brand' ? 'bg-brand-50 text-brand-600 border-b-2 border-brand-600' : 'text-[#374151] border-b'}
+        >
+          Brand
+        </button>
+        <button
+          onClick={() => setTab('Category')}
+          className={tab === 'Category' ? 'bg-brand-50 text-brand-600 border-b-2 border-brand-600' : 'text-[#374151] border-b'}
+        >
+          Category
+        </button>
+        <button
+          onClick={() => setTab('Hour')}
+          className={tab === 'Hour' ? 'bg-brand-50 text-brand-600 border-b-2 border-brand-600' : 'text-[#374151] border-b'}
+        >
+          Hour
+        </button>
+      </div>
+
+      {tab === 'Worker' && (
+        <div className="mt-4">
+          <p className="text-[15px] font-bold text-ink">Worker sales</p>
+          <p className="text-xs text-faint">Revenue and units per worker</p>
+          <div className="mt-3">
+            {sortedWorkers.length === 0 ? (
+              <p className="text-[13px] text-faint">No sales yet.</p>
             ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={brandStats} layout="vertical" margin={{ left: 8, right: 16 }}>
+              <div className="overflow-x-auto">
+                <TableContainer>
+                  <Table>
+                    <TableHead>
+                      <TableRow>
+                        <TableHeadCell>Worker</TableHeadCell>
+                        <TableHeadCell align="right">Revenue</TableHeadCell>
+                        <TableHeadCell align="right">Units</TableHeadCell>
+                        <TableHeadCell align="right">Orders</TableHeadCell>
+                      </TableRow>
+                    </TableHead>
+                    <TableBody>
+                      {sortedWorkers.map(([name, metrics]) => (
+                        <TableRow key={name}>
+                          <TableCell component="th" scope="row">
+                            <span className="font-semibold text-ink">{name}</span>
+                          </TableCell>
+                          <TableCell align="right">{money(metrics.revenue)}</TableCell>
+                          <TableCell align="right">{metrics.units}</TableCell>
+                          <TableCell align="right">{metrics.orders}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </TableContainer>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === 'Brand' && (
+        <div className="mt-4">
+          <p className="text-[15px] font-bold text-ink">Revenue by brand</p>
+          <p className="text-xs text-faint">Horizontal bars sorted high to low</p>
+          <div className="mt-3">
+            {sortedBrands.length === 0 ? (
+              <p className="text-[13px] text-faint">No sales yet.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <BarChart data={sortedBrands.map(([brand, m]) => ({ brand, revenue: m.revenue, units: m.units }))} layout="horizontal" margin={{ top: 20, right: 20, bottom: 20, left: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#F3F4F6" />
-                  <XAxis type="number" tick={{ fontSize: 11 }} stroke="#9CA3AF" tickFormatter={(v) => `₵${Number(v) >= 1000 ? `${(Number(v) / 1000).toFixed(1)}k` : v}`} />
-                  <YAxis type="category" dataKey="brand" width={80} tick={{ fontSize: 12 }} stroke="#111827" />
+                  <XAxis dataKey="revenue" tick={{ fontSize: 11 }} stroke="#9CA3AF" />
+                  <YAxis dataKey="brand" tick={{ fontSize: 11 }} stroke="#111827" />
                   <Tooltip formatter={(v) => money(Number(v))} />
-                  <Bar dataKey="revenue" radius={[0, 8, 8, 0]}>
-                    {brandStats.map((_, i) => (
-                      <Cell key={i} fill={BRAND_COLORS[i % BRAND_COLORS.length]} />
-                    ))}
-                  </Bar>
+                  <Bar dataKey="revenue" fill="#FF5C00" radius={[0, 8, 8, 0]} />
+                  <Bar dataKey="units" fill="#10B981" radius={[0, 8, 8, 0]} />
                 </BarChart>
-              </ResponsiveContainer>
-            )}
-          </div>
-        </div>
-
-        <div className="rounded-[20x] bg-white p-5 shadow-soft">
-          <p className="flex items-center gap-2 text-[15px] font-bold text-ink"><Trophy size={16} className="text-brand-600" /> Worker sales leaderboard</p>
-          <div className="mt-3 space-y-2.5">
-            {leaderboard.length === 0 && <p className="text-[13px] text-faint">Rankings appear after the first sale.</p>}
-            {leaderboard.map((w, i) => (
-              <div key={w.name} className="flex items-center gap-3 rounded-2xl bg-[#F9FAFB] px-4 py-3">
-                <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-full text-[13px] font-extrabold ${i === 0 ? 'bg-gradient-to-br from-[#FF7A00] to-[#FF4D00] text-white' : 'bg-[#EDEEF1] text-ink'}`}>
-                  {i + 1}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[13px] font-bold text-ink">{w.name}</p>
-                  <p className="text-[11px] text-muted">{w.phones} phones · {w.orders} orders</p>
-                </div>
-                <p className="text-[13px] font-extrabold text-ink">{money(w.revenue)}</p>
-              </div>
-            )}
-          )}
-        </div>
-      </div>
-
-      <div className="mt-4 grid gap-4">
-        <div className="rounded-[20x] bg-white p-5 shadow-soft">
-          <p className="text-[15px] font-bold text-ink">Gross profit</p>
-          <p className="text-xs text-faint">∑(Net line price - Unit cost) × Qty</p>
-          <div className="mt-2">
-            <span className="text-[20px] font-bold text-brand-600">{money(gp.profit)}</span>
-            {noCost.count > 0 && (
-              <div className="mt-2 text-[11px] text-faint">
-                {noCost.count} items have no cost price
               </div>
             )}
           </div>
         </div>
+      )}
 
-        <div className="rounded-[20x] bg-white p-5 shadow-soft">
-          <p className="text-[15px] font-bold text-ink">Margin</p>
-          <p className="text-xs text-faint">Gross profit / Net revenue</p>
-          <div className="mt-2">
-            <span className="text-[20px] font-bold text-brand-600">{((margin * 100).toFixed(1))}%</span>
+      {tab === 'Category' && (
+        <div className="mt-4">
+          <p className="text-[15px] font-bold text-ink">Revenue by category</p>
+          <p className="text-xs text-faint">Horizontal bars sorted high to low</p>
+          <div className="mt-3">
+            {sortedCategories.length === 0 ? (
+              <p className="text-[13px] text-faint">No sales yet.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <BarChart data={sortedCategories.map(([cat, m]) => ({ category: cat, revenue: m.revenue, units: m.units }))} layout="horizontal" margin={{ top: 20, right: 20, bottom: 20, left: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#F3F4F6" />
+                  <XAxis dataKey="revenue" tick={{ fontSize: 11 }} stroke="#9CA3AF" />
+                  <YAxis dataKey="category" tick={{ fontSize: 11 }} stroke="#111827" />
+                  <Tooltip formatter={(v) => money(Number(v))} />
+                  <Bar dataKey="revenue" fill="#FF5C00" radius={[0, 8, 8, 0]} />
+                  <Bar dataKey="units" fill="#10B981" radius={[0, 8, 8, 0]} />
+                </BarChart>
+              </div>
+            )}
           </div>
         </div>
+      )}
 
-        <div className="rounded-[20x] bg-white p-5 shadow-soft">
-          <p className="text-[15px] font-bold text-ink">Net profit</p>
-          <p className="text-xs text-faint">Gross profit minus expenses</p>
-          <div className="mt-2">
-            <span className="text-[20px] font-bold text-green-600">{money(np.netProfit)}</span>
+      {tab === 'Hour' && (
+        <div className="mt-4">
+          <p className="text-[15px] font-bold text-ink">Sales by hour</p>
+          <p className="text-xs text-faint">24-bar chart showing 12pm and 5pm rushes</p>
+          <div className="mt-3">
+            {sortedHours.length === 0 ? (
+              <p className="text-[13px] text-faint">No sales yet.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <BarChart data={sortedHours.map(([hour, m]) => ({ hour: `${hour}:00`, revenue: m.revenue, units: m.units }))} layout="horizontal" margin={{ top: 20, right: 20, bottom: 20, left: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#F3F4F6" />
+                  <XAxis dataKey="hour" tick={{ fontSize: 11 }} stroke="#9CA3AF" />
+                  <YAxis dataKey="revenue" tick={{ fontSize: 11 }} stroke="#111827" />
+                  <Tooltip formatter={(v) => money(Number(v))} />
+                  <Bar dataKey="revenue" fill="#FF5C00" radius={[0, 8, 8, 0]} />
+                </BarChart>
+              </div>
+            )}
           </div>
         </div>
-      </div>
-
-      <div className="mt-4 overflow-hidden rounded-[20x] bg-white shadow-soft">
-        <p className="px-5 pt-5 text-[15px] font-bold text-ink">Product margins</p>
-        <p className="px-5 text-xs text-faint">Discount depth per model (original vs current price)</p>
-        <div className="overflow-x-auto p-2">
-          <table className="w-full min-w-[560px] text-left text-[13px]">
-            <thead>
-              {['Model', 'Current', 'Original', 'Discount', 'Depth'].map((h) => (
-                <th key={h} className="px-4 py-3 font-semibold">{h}</th>
-              ))}
-            )}
-            <tbody>
-              {marginRows.map((r) => (
-                <tr key={r.name} className="border-t border-[#F9FAFB]">
-                  <td className="px-4 py-3 font-bold text-ink">{r.name}</td>
-                  <td className="px-4 py-3 font-bold text-brand-600">{money(r.price)}</td>
-                  <td className="px-4 py-3 text-faint line-through">{money(r.original)}</td>
-                  <td className="px-4 py-3 font-semibold text-ink">-{money(r.margin)}</td>
-                  <td className="px-4 py-3">
-                    <div className="flex items-center gap-2">
-                      <div className="h-2 w-24 overflow-hidden rounded-full bg-[#F3F4F6]">
-                        <div className="h-full rounded-full bg-gradient-to-r from-[#FF7A00] to-[#FF4D00]" style={{ width: `${Math.min(100, r.marginPct * 4)}%` }} />
-                      </div>
-                      <span className="text-xs text-muted">{r.marginPct}%</span>
-                    </div>
-                  </td>
-                </tr>
-              ))
-            )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      )}
     </div>
   );
 }

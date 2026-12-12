@@ -131,6 +131,68 @@ export function groupBy<T>(orders: Order[], keyFn: (o: Order) => T): Map<T, Orde
   return map;
 }
 
+/** Compute revenue and units per worker from a list of orders. */
+export function workerRevenueByWorker(orders: Order[]): Map<string, { revenue: number; units: number; orders: number }> {
+  const map = new Map<string, { revenue: number; units: number; orders: number }>();
+  for (const o of orders) {
+    if (o.status === 'Refunded') continue;
+    const cur = map.get(o.workerName) ?? { revenue: 0, units: 0, orders: 0 };
+    cur.revenue += o.totalAmount;
+    cur.units += o.items.reduce((sum, i) => sum + i.quantity, 0);
+    cur.orders += 1;
+    map.set(o.workerName, cur);
+  }
+  return map;
+}
+
+/** Compute revenue and units per brand from a list of orders and product map. */
+export function revenueByBrand(orders: Order[], productMap: Map<number, { brand: string }>): Map<string, { revenue: number; units: number }> {
+  const map = new Map<string, { revenue: number; units: number }>();
+  for (const o of orders) {
+    if (o.status === 'Refunded') continue;
+    for (const i of o.items) {
+      const brand = productMap.get(i.productId)?.brand ?? 'Other';
+      const cur = map.get(brand) ?? { revenue: 0, units: 0 };
+      // Distribute order totalAmount proportionally across items, or just add the item's subtotal
+      // Using subtotal for simplicity (or we could use totalAmount / sumSubtotal * i.subtotal)
+      cur.revenue += i.subtotal;
+      cur.units += i.quantity;
+      map.set(brand, cur);
+    }
+  }
+  return map;
+}
+
+/** Compute revenue and units per category from a list of orders and product map. */
+export function revenueByCategory(orders: Order[], productMap: Map<number, { category: string }>): Map<string, { revenue: number; units: number }> {
+  const map = new Map<string, { revenue: number; units: number }>();
+  for (const o of orders) {
+    if (o.status === 'Refunded') continue;
+    for (const i of o.items) {
+      const category = productMap.get(i.productId)?.category ?? 'Other';
+      const cur = map.get(category) ?? { revenue: 0, units: 0 };
+      cur.revenue += i.subtotal;
+      cur.units += i.quantity;
+      map.set(category, cur);
+    }
+  }
+  return map;
+}
+
+/** Compute revenue and units per hour (0-23) from a list of orders. */
+export function revenueByHour(orders: Order[]): Map<number, { revenue: number; units: number }> {
+  const map = new Map<number, { revenue: number; units: number }>();
+  for (const o of orders) {
+    if (o.status === 'Refunded') continue;
+    const hour = new Date(o.timestamp).getHours();
+    const cur = map.get(hour) ?? { revenue: 0, units: 0 };
+    cur.revenue += o.totalAmount;
+    cur.units += o.items.reduce((sum, i) => sum + i.quantity, 0);
+    map.set(hour, cur);
+  }
+  return map;
+}
+
 /** Compare current period vs previous period.
  *  Returns { current, previous, change, changePct } for the given revenue function. */
 export function compare(
