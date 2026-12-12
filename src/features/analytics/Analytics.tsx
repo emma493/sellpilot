@@ -3,7 +3,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Trophy } from 'lucide-react';
 import { db } from '../../lib/db';
-import { money, filterOrdersByDate } from '../../lib/reports';
+import { money, filterOrdersByDate, netRevenue, grossProfit, netProfit, itemsWithNoCostCount } from '../../lib/reports';
 import { useDateRange } from '../../components/ui';
 
 const BRAND_COLORS = ['#FF5C00', '#111827', '#7C3AED', '#0EA5E9', '#10B981', '#F43F5E'];
@@ -19,10 +19,19 @@ export default function Analytics() {
     const list = filterOrdersByDate(orders ?? [], startOfDay(from), endOfDay(to));
     for (const o of list) {
       if (o.status === 'Refunded') continue;
+      // Compute kept portion
+      let kept = o.totalAmount;
+      if (o.status === 'Partially refunded') {
+        const refunded = (o.refunds ?? []).reduce((sum, r) => sum + (r.amount ?? 0), 0);
+        kept = Math.max(0, o.totalAmount - refunded);
+      } else if (o.status === 'Part-paid') {
+        const paid = (o.payments ?? []).reduce((sum, p) => sum + (p.amount ?? 0), 0);
+        kept = paid;
+      }
       for (const i of o.items) {
         const brand = nameToBrand.get(i.productName) ?? 'Other';
         const cur = rev.get(brand) ?? { revenue: 0, qty: 0 };
-        cur.revenue += i.subtotal;
+        cur.revenue += i.subtotal * (kept / o.totalAmount); // proportionate share
         cur.qty += i.quantity;
         rev.set(brand, cur);
       }
@@ -37,8 +46,17 @@ export default function Analytics() {
     const list = filterOrdersByDate(orders ?? [], startOfDay(from), endOfDay(to));
     for (const o of list) {
       if (o.status === 'Refunded') continue;
+      // Compute kept portion for this order
+      let kept = o.totalAmount;
+      if (o.status === 'Partially refunded') {
+        const refunded = (o.refunds ?? []).reduce((sum, r) => sum + (r.amount ?? 0), 0);
+        kept = Math.max(0, o.totalAmount - refunded);
+      } else if (o.status === 'Part-paid') {
+        const paid = (o.payments ?? []).reduce((sum, p) => sum + (p.amount ?? 0), 0);
+        kept = paid;
+      }
       const cur = map.get(o.workerId) ?? { name: o.workerName, revenue: 0, phones: 0, orders: 0 };
-      cur.revenue += o.totalAmount;
+      cur.revenue += kept;
       cur.orders += 1;
       cur.phones += o.items.reduce((s, i) => s + i.quantity, 0);
       map.set(o.workerId, cur);
@@ -55,6 +73,12 @@ export default function Analytics() {
       marginPct: Math.round(((p.originalPrice - p.price) / Math.max(1, p.originalPrice)) * 100),
     }));
   }, [products]);
+
+  const list = filterOrdersByDate(orders ?? [], startOfDay(from), endOfDay(to));
+  const gp = grossProfit(list);
+  const np = netProfit(list, []);
+  const noCost = itemsWithNoCostCount(list);
+  const margin = netRevenue(list) > 0 ? gp.profit / netRevenue(list) : 0;
 
   return (
     <div className="mx-auto max-w-6xl">
@@ -100,8 +124,39 @@ export default function Analytics() {
                 </div>
                 <p className="text-[13px] font-extrabold text-ink">{money(w.revenue)}</p>
               </div>
-            ))
+            )}
           )}
+        </div>
+      </div>
+
+      <div className="mt-4 grid gap-4">
+        <div className="rounded-[20x] bg-white p-5 shadow-soft">
+          <p className="text-[15px] font-bold text-ink">Gross profit</p>
+          <p className="text-xs text-faint">∑(Net line price - Unit cost) × Qty</p>
+          <div className="mt-2">
+            <span className="text-[20px] font-bold text-brand-600">{money(gp.profit)}</span>
+            {noCost.count > 0 && (
+              <div className="mt-2 text-[11px] text-faint">
+                {noCost.count} items have no cost price
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="rounded-[20x] bg-white p-5 shadow-soft">
+          <p className="text-[15px] font-bold text-ink">Margin</p>
+          <p className="text-xs text-faint">Gross profit / Net revenue</p>
+          <div className="mt-2">
+            <span className="text-[20px] font-bold text-brand-600">{((margin * 100).toFixed(1))}%</span>
+          </div>
+        </div>
+
+        <div className="rounded-[20x] bg-white p-5 shadow-soft">
+          <p className="text-[15px] font-bold text-ink">Net profit</p>
+          <p className="text-xs text-faint">Gross profit minus expenses</p>
+          <div className="mt-2">
+            <span className="text-[20px] font-bold text-green-600">{money(np.netProfit)}</span>
+          </div>
         </div>
       </div>
 
@@ -113,7 +168,7 @@ export default function Analytics() {
             <thead>
               {['Model', 'Current', 'Original', 'Discount', 'Depth'].map((h) => (
                 <th key={h} className="px-4 py-3 font-semibold">{h}</th>
-              ))
+              ))}
             )}
             <tbody>
               {marginRows.map((r) => (

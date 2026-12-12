@@ -1,9 +1,9 @@
 import { useMemo } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Package, Receipt, Users, Wallet } from 'lucide-react';
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis, BarChart, Bar, Cell } from 'recharts';
 import { db } from '../../lib/db';
-import { money, filterOrdersByDate } from '../../lib/reports';
+import { money, filterOrdersByDate, netRevenue, grossProfit, netProfit, itemsWithNoCostCount } from '../../lib/reports';
 import { useDateRange } from '../../components/ui';
 import { MetricCard } from '../../components/ui';
 
@@ -16,24 +16,48 @@ export default function Dashboard() {
 
   const stats = useMemo(() => {
     const list = orders ?? [];
-    const revenue = revenue(list);
+    const netRev = netRevenue(list);
+    const gp = grossProfit(list);
+    const np = netProfit(list, []);
+    const noCost = itemsWithNoCostCount(list);
     return {
-      revenue,
+      revenue: netRev,
       orderCount: list.length,
       stock: (products ?? []).reduce((s, p) => s + (p.stock ?? 0), 0),
       workers: (users ?? []).filter((u) => u.role === 'Worker' && u.isActive).length,
+      grossProfit: gp.profit,
+      netProfit: np.netProfit,
+      grossMargin: netRev > 0 ? gp.profit / netRev : 0,
+      noCostCount: noCost.count,
+      noCostProductNames: noCost.productNames,
     };
   }, [orders, products, users]);
 
   const trend = useMemo(() => {
     const list = orders ?? [];
-    const buckets = new Map<string, number>();
+    const netRev = netRevenue(list);
+    const gp = grossProfit(list);
+    const gpLines = gp.itemsWithNoCost.length;
+    const buckets = new Map<string, { revenue: number; grossProfit: number }>();
     for (const o of list) {
       if (o.status === 'Refunded') continue;
       const day = new Date(o.timestamp).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-      buckets.set(day, (buckets.get(day) ?? 0) + o.totalAmount);
+      // Compute kept portion: for partially refunded orders, subtract refund amounts
+      let amount = o.totalAmount;
+      if (o.status === 'Partially refunded') {
+        const refunded = (o.refunds ?? []).reduce((sum, r) => sum + (r.amount ?? 0), 0);
+        amount = Math.max(0, o.totalAmount - refunded);
+      }
+      let gpAmount = 0;
+      for (const i of o.items) {
+        if (i.unitCost !== undefined && i.unitCost !== null) {
+          gpAmount += (amount / o.totalAmount) * (i.unitCost * i.quantity); // proportional
+        }
+      }
+      const cur = buckets.get(day) ?? { revenue: 0, grossProfit: 0 };
+      buckets.set(day, { revenue: cur.revenue + amount, grossProfit: cur.grossProfit + gpAmount });
     }
-    return [...buckets.entries()].slice(-14).map(([day, revenue]) => ({ day, revenue }));
+    return [...buckets.entries()].slice(-14).map(([day, { revenue, grossProfit }]) => ({ day, revenue, grossProfit }));
   }, [orders]);
 
   const topModels = useMemo(() => {
@@ -78,12 +102,17 @@ export default function Dashboard() {
                       <stop offset="0%" stopColor="#FF5C00" stopOpacity={0.35} />
                       <stop offset="100%" stopColor="#FF5C00" stopOpacity={0} />
                     </linearGradient>
+                    <linearGradient id="gross" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#10B981" stopOpacity={0.35} />
+                      <stop offset="100%" stopColor="#10B981" stopOpacity={0} />
+                    </linearGradient>
                   </defs>
                   <CartesianGrid strokeDasharray="3 3" stroke="#F3F4F6" />
                   <XAxis dataKey="day" tick={{ fontSize: 11 }} stroke="#9CA3AF" />
                   <YAxis tick={{ fontSize: 11 }} stroke="#9CA3AF" />
                   <Tooltip formatter={(v) => money(Number(v))} />
                   <Area type="monotone" dataKey="revenue" stroke="#FF5C00" strokeWidth={2.5} fill="url(#rev)" />
+                  <Area type="monotone" dataKey="grossProfit" stroke="#10B981" strokeWidth={2} fill="url(#gross)" />
                 </AreaChart>
               </ResponsiveContainer>
             )}
@@ -117,6 +146,74 @@ export default function Dashboard() {
         </div>
       </div>
 
+      <div className="mt-4 grid gap-2 lg:grid-cols-3">
+        <div className="rounded-[20x] bg-white p-5 shadow-soft">
+          <p className="text-[15px] font-bold text-ink">Gross profit</p>
+          <p className="text-xs text-faint">∑(Net line price - Unit cost) × Qty</p>
+          <div className="mt-2">
+            <span className="text-[20px] font-bold text-brand-600">{money(stats.grossProfit)}</span>
+            {stats.noCostCount > 0 && (
+              <div className="mt-2 text-[11px] text-faint">
+                {stats.noCostCount} items have no cost price{" "}
+                {stats.noCostProductNames.length > 0 && (
+                  <span>
+                    • {stats.noCostProductNames.slice(0, 3).join(', ')}{stats.noCostProductNames.length > 3 && ` +${stats.noCostProductNames.length - 3} more`}
+                  </span>
+                )}
+                <a href="/products" className="text-[11px] text-brand-600 underline">Fix them</a>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="rounded-[20x] bg-white p-5 shadow-soft">
+          <p className="text-[15px] font-bold text-ink">Margin</p>
+          <p className="text-xs text-faint">Gross profit / Net revenue</p>
+          <div className="mt-2">
+            <span className="text-[20px] font-bold text-brand-600">{((stats.grossMargin * 100).toFixed(1))}%</span>
+          </div>
+        </div>
+
+        <div className="rounded-[20x] bg-white p-5 shadow-soft">
+          <p className="text-[15px] font-bold text-ink">Net profit</p>
+          <p className="text-xs text-faint">Gross profit minus expenses</p>
+          <div className="mt-2">
+            <span className="text-[20px] font-bold text-green-600">{money(stats.netProfit)}</span>
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-4 rounded-[20x] bg-white p-5 shadow-soft">
+        <p className="text-[15px] font-bold text-ink">Revenue trend</p>
+        <p className="text-xs text-faint">Daily revenue, gross profit & net profit</p>
+        <div className="mt-3 h-56">
+          {trend.length === 0 ? (
+            <p className="grid h-full place-items-center text-[13px] text-faint">No sales yet — complete a checkout to see the trend.</p>
+          ) : (
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={trend}>
+                <defs>
+                  <linearGradient id="rev" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#FF5C00" stopOpacity={0.35} />
+                    <stop offset="100%" stopColor="#FF5C00" stopOpacity={0} />
+                  </linearGradient>
+                  <linearGradient id="gross" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#10B981" stopOpacity={0.35} />
+                    <stop offset="100%" stopColor="#10B981" stopOpacity={0} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke="#F3F4F6" />
+                <XAxis dataKey="day" tick={{ fontSize: 11 }} stroke="#9CA3AF" />
+                <YAxis tick={{ fontSize: 11 }} stroke="#9CA3AF" />
+                <Tooltip formatter={(v) => money(Number(v))} />
+                <Area type="monotone" dataKey="revenue" stroke="#FF5C00" strokeWidth={2.5} fill="url(#rev)" />
+                <Area type="monotone" dataKey="grossProfit" stroke="#10B981" strokeWidth={2} fill="url(#gross)" />
+              </AreaChart>
+            </ResponsiveContainer>
+          )}
+        </div>
+      </div>
+
       <div className="mt-4 rounded-[20x] bg-white p-5 shadow-soft">
         <p className="text-[15px] font-bold text-ink">Recent activity</p>
         <div className="mt-3 space-y-2.5">
@@ -126,8 +223,7 @@ export default function Dashboard() {
               <span className="text-ink"><span className="font-bold">{l.workerName}</span> <span className="text-muted">{l.description}</span></span>
               <span className="shrink-0 text-[11px] text-faint">{new Date(l.timestamp).toLocaleString()}</span>
             </div>
-          ))
-          )}
+          ))}
         </div>
       </div>
     </div>

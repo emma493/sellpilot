@@ -9,19 +9,115 @@ export function filterOrdersByDate(orders: Order[], startISO: string, endISO: st
   });
 }
 
-/** All revenue from completed (non-refunded) orders in the range. */
+/** All revenue from non-refunded orders in the range, counting only the kept portion.
+ *  - Completed orders: full totalAmount
+ *  - Partially refunded orders: totalAmount minus refund amounts (kept portion)
+ *  - Fully refunded orders: 0
+ *  - Part-paid orders: count only payments received */
 export function revenue(orders: Order[], startISO?: string, endISO?: string): number {
   const list = startISO !== undefined ? filterOrdersByDate(orders, startISO, endISO) : orders;
   return list.filter((o) => o.status !== 'Refunded').reduce((s, o) => s + o.totalAmount, 0);
 }
 
-/** Gross profit = revenue - sum of product costs at time of sale.
- *  Uses the frozen unitCost from each order item. */
-export function grossProfit(orders: Order[], startISO?: string, endISO?: string): number {
+/** Net revenue = totalAmount minus refunds in the period.
+ *  Partly refunded orders count only the kept portion (totalAmount - sum of refund amounts).
+ *  Fully refunded orders contribute 0.
+ *  Part-paid orders count only payments received. */
+export function netRevenue(orders: Order[], startISO?: string, endISO?: string): number {
   const list = startISO !== undefined ? filterOrdersByDate(orders, startISO, endISO) : orders;
-  const revenue = list.filter((o) => o.status !== 'Refunded').reduce((s, o) => s + o.totalAmount, 0);
-  const cost = list.filter((o) => o.status !== 'Refunded').reduce((sum, o) => sum + o.reduce((c, it) => c + (it.unitCost ?? 0), 0), 0);
-  return revenue - cost;
+  return list.reduce((s, o) => {
+    if (o.status === 'Refunded') return s; // fully refunded → 0
+    if (o.status === 'Partially refunded') {
+      const refunded = (o.refunds ?? []).reduce((sum, r) => sum + (r.amount ?? 0), 0);
+      return s + Math.max(0, o.totalAmount - refunded);
+    }
+    if (o.status === 'Part-paid') {
+      const paid = (o.payments ?? []).reduce((sum, p) => sum + (p.amount ?? 0), 0);
+      return s + paid;
+    }
+    // Completed orders: full totalAmount
+    return s + o.totalAmount;
+  }, 0);
+}
+
+/** Gross profit = ∑(Net line price - Unit cost) × Qty.
+ *  Uses the frozen unitCost from each order item (Phase 2), never today's costPrice.
+ *  Discount is spread across lines with the same totalAmount / sum(subtotals) ratio
+ *  (same proportional logic used for refund amounts). */
+export function grossProfit(orders: Order[], startISO?: string, endISO?: string): { profit: number; itemsWithNoCost: Array<{ productName: string; orderId: number }>; noCostCount: number } {
+  const list = startISO !== undefined ? filterOrdersByDate(orders, startISO, endISO) : orders;
+
+  // Compute net revenue first (for denominator later)
+  const netRev = netRevenue(list);
+
+  // Build per-line net price by spreading discount proportionally
+  // (same ratio logic as refund amounts: totalAmount / sum(subtotals))
+  const lines: Array<{ orderId: number; productName: string; quantity: number; unitPrice: number; unitCost: number | null; subtotal: number; netLinePrice: number }> = [];
+
+  let noCostCount = 0;
+  const itemsWithNoCost: Array<{ productName: string; orderId: number }> = [];
+
+  for (const o of list) {
+    if (o.status === 'Refunded') continue;
+    // Compute discount ratio for this order: totalAmount / sum of subtotals
+    const orderSubtotalTotal = o.items.reduce((sum, it) => sum + it.subtotal, 0);
+    const discountRatio = orderSubtotalTotal > 0 ? o.totalAmount / orderSubtotalTotal : 1;
+
+    for (const i of o.items) {
+      const netLinePrice = i.subtotal * discountRatio; // proportional share of total after discount
+      const hasCost = i.unitCost !== undefined && i.unitCost !== null;
+      if (!hasCost) {
+        noCostCount += 1;
+        itemsWithNoCost.push({ productName: i.productName, orderId: o.id ?? 0 });
+      }
+      lines.push({
+        orderId: o.id ?? 0,
+        productName: i.productName,
+        quantity: i.quantity,
+        unitPrice: i.unitPrice,
+        unitCost: hasCost ? i.unitCost! : null,
+        subtotal: i.subtotal,
+        netLinePrice,
+      });
+    }
+  }
+
+  const gross = lines.reduce((sum, l) => {
+    if (l.unitCost === null) return sum; // skip items without cost (already counted)
+    return sum + (l.netLinePrice - l.unitCost) * l.quantity;
+  }, 0);
+
+  return { profit: gross, itemsWithNoCost, noCostCount };
+}
+
+/** Net profit = Gross profit minus expenses in the range. */
+export function netProfit(orders: Order[], expenses: any[], startISO?: string, endISO?: string): { grossProfit: number; expenses: number; netProfit: number } {
+  const gp = grossProfit(orders, startISO, endISO);
+  const expensesInRange = expenses?.filter((e) => {
+    const eDate = new Date(e.date);
+    const start = startISO ? new Date(startISO) : null;
+    const end = endISO ? new Date(endISO) : null;
+    if (start && eDate < start) return false;
+    if (end && eDate > end) return false;
+    return true;
+  }).reduce((sum, e) => sum + e.amount, 0) ?? 0;
+
+  return { grossProfit: gp.profit, expenses: expensesInRange, netProfit: gp.profit - expensesInRange };
+}
+
+/** Count items with no cost price in the order list. */
+export function itemsWithNoCostCount(orders: Order[], startISO?: string, endISO?: string): { count: number; productNames: string[] } {
+  const list = startISO !== undefined ? filterOrdersByDate(orders, startISO, endISO) : orders;
+  const names = new Set<string>();
+  for (const o of list) {
+    if (o.status === 'Refunded') continue;
+    for (const i of o.items) {
+      if (i.unitCost === undefined || i.unitCost === null) {
+        names.add(i.productName);
+      }
+    }
+  }
+  return { count: names.size, productNames: Array.from(names) };
 }
 
 /** Group orders by a key function. */

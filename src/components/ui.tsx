@@ -2,7 +2,7 @@ import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from 'react
 import { useState, useEffect } from 'react';
 import { Search, SlidersHorizontal, Star, X } from 'lucide-react';
 import { cn, money } from '../lib/utils';
-import { subDays, startOfDay, endOfDay, startOfMonth, endOfMonth, format, formatDistance } from 'date-fns';
+import { subDays, subMonths, startOfDay, endOfDay, startOfMonth, endOfMonth, format, formatDistance } from 'date-fns';
 import type { Order } from '../lib/db';
 import { useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 
