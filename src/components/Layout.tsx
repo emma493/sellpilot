@@ -32,11 +32,12 @@ function navFor(user: SessionUser | null) {
       { to: '/image-audit', label: 'Image Audit', icon: ImageIcon },
       { to: '/settings', label: 'Settings', icon: SettingsIcon },
       { to: '/expenses', label: 'Expenses', icon: Milk },
+      { to: '/suppliers', label: 'Suppliers', icon: Users },
     ];
   }
   return [
     { to: '/products', label: 'Products', icon: Package },
-    { to: '/orders', label: 'My Orders', icon: ShoppingBag },
+    { to: '/orders', label: 'Purchases', icon: CreditCard },
     { to: '/cart', label: 'Cart', icon: ShoppingCart },
   ];
 }

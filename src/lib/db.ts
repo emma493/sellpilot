@@ -17,6 +17,14 @@ export interface User {
   lastLogin?: string;
 }
 
+export interface Supplier {
+  id?: number;
+  name: string;
+  phone: string;
+  address?: string;
+  note?: string;
+}
+
 export interface Product {
   id?: number;
   name: string;
@@ -99,7 +107,7 @@ export interface OrderItem {
   imeis?: string[]; // frozen at sale time, one per unit when tracksImei
 }
 
-export type OrderStatus = 'Completed' | 'Partially refunded' | 'Refunded';
+export type OrderStatus = 'Completed' | 'Partially refunded' | 'Refunded' | 'Part-paid';
 
 export type PaymentMethod = 'Cash' | 'MoMo' | 'Card' | 'Transfer' | 'Credit note';
 
@@ -109,6 +117,8 @@ export interface Payment {
   network?: 'MTN' | 'Telecel' | 'AirtelTigo'; // MoMo only
   reference?: string; // MoMo transaction ID
   payerPhone?: string; // normalized +233…
+  timestamp: string; // when the payment was recorded
+  shiftId?: number; // the shift this payment was recorded in
 }
 
 export interface CheckoutInput {
@@ -153,6 +163,8 @@ export interface Order {
   refundedBy?: string;
   refunds?: RefundRecord[]; // history of partial/full refunds on this order
   exchangeOf?: string; // orderNumber this order was exchanged from
+  saleType: 'Normal' | 'Layaway' | 'Credit'; // sale type: normal, layaway deposit, credit
+  dueDate?: string; // for Credit sales: when balance must be paid by
 }
 
 export interface WorkerLog {
@@ -163,6 +175,19 @@ export interface WorkerLog {
   description: string;
   amount?: number;
   timestamp: string;
+}
+
+export interface AuditEntry {
+  id?: number;
+  timestamp: string;
+  userId: number;
+  userName: string;
+  entity: 'product' | 'order' | 'customer' | 'shift' | 'settings';
+  entityId: number | string;
+  action: string;
+  field?: string;
+  oldValue?: string;
+  newValue?: string;
 }
 
 export interface Shift {
@@ -190,6 +215,25 @@ export interface Expense {
   shiftId?: number;
   userId: number;
   userName: string;
+}
+
+export interface PurchaseOrderLine {
+  productId: number;
+  quantity: number;
+  unitCost: number;
+  received: number;
+}
+
+export interface PurchaseOrder {
+  id?: number;
+  poNumber: string;
+  supplierId: number;
+  status: 'Draft' | 'Ordered' | 'Partly received' | 'Received' | 'Cancelled';
+  lines: PurchaseOrderLine[];
+  paidAmount: number;
+  createdAt: string;
+  expectedAt?: string;
+  note?: string;
 }
 
 export interface StockMovement {
@@ -457,6 +501,9 @@ export class SellPilotDB extends Dexie {
           serials: '&imei, productId, status',
           heldCarts: '++id, heldAt, workerId',
           shifts: '++id, workerId, status, openedAt, closingFloat',
+          suppliers: '++id, name, phone',
+          purchaseOrders: '++id, poNumber, supplierId, status',
+          auditLog: '++id, entity, entityId, timestamp, userId',
         })
         .upgrade(async (tx) => {
           // Backfill owes on customers from their unpaid/partial orders.
@@ -510,6 +557,45 @@ export class SellPilotDB extends Dexie {
                 openingFloat: 0,
               });
             }
+          }
+        });
+      // v7: Installments, layaway and customer credit.
+      this.version(7)
+        .stores({
+          users: '++id, &email, role, isActive, createdAt',
+          products: '++id, name, brand, category, price, stock, barcode',
+          cart: '++id, productId',
+          orders: '++id, orderNumber, workerId, customerId, customerName, customerPhone, timestamp, status',
+          workerLogs: '++id, workerId, timestamp, actionType',
+          customers: '++id, name, phone, creditLimit',
+          settings: '++id, &key',
+          stockMovements: '++id, productId, type, timestamp',
+          serials: '&imei, productId, status',
+          heldCarts: '++id, heldAt, workerId',
+          shifts: '++id, workerId, status, openedAt, closingFloat',
+          suppliers: '++id, name, phone',
+          purchaseOrders: '++id, poNumber, supplierId, status',
+          auditLog: '++id, entity, entityId, timestamp, userId',
+        })
+        .upgrade(async (tx) => {
+          // Backfill saleType on existing orders: default to 'Normal'.
+          const orders = await tx.table('orders').toArray();
+          for (const o of orders) {
+            if (!o.saleType) {
+              await tx.table('orders').update(o.id!, { saleType: 'Normal' });
+            }
+          }
+          // Backfill creditLimit on customers (default 0 = no credit).
+          const customers = await tx.table('customers').toArray();
+          for (const c of customers) {
+            if (c.creditLimit === undefined) {
+              await tx.table('customers').update(c.id!, { creditLimit: 0 });
+            }
+          }
+          // Set minimum layaway deposit percent (default 30) in settings.
+          const depositSettings = await db.settings.where('key').equals('layawayMinDeposit').first();
+          if (!depositSettings) {
+            await db.settings.add({ key: 'layawayMinDeposit', value: '30' });
           }
         });
   }

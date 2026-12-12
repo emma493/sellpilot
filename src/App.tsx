@@ -88,6 +88,8 @@ export default function App() {
                 <Route path="/settings" element={<Settings />} />
                 <Route path="/image-audit" element={<ImageAudit />} />
                 <Route path="/expenses" element={<Expenses />} />
+                <Route path="/suppliers" element={<Suppliers />} />
+                <Route path="/purchase-orders" element={<PurchaseOrders />} />
               </Route>
             </Route>
           </Route>

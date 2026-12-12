@@ -24,7 +24,12 @@ export default function Customers() {
     }
   }
   const customers = useLiveQuery(() => db.customers.orderBy('totalSpend').reverse().toArray(), []);
-  const orders = useLiveQuery(() => db.orders.toArray(), []);
+  const allOrders = useLiveQuery(() => db.orders.toArray(), []);
+
+  const balanceOf = (order: Order) => {
+    const paid = (order.payments ?? []).reduce((sum, p) => sum + p.amount, 0);
+    return Number((order.totalAmount - paid).toFixed(2));
+  };
 
   const metrics = useMemo(() => {
     const list = customers ?? [];
@@ -36,6 +41,16 @@ export default function Customers() {
       spend,
     };
   }, [customers, orders]);
+
+  const customerBalances = useMemo(() => {
+    const map = new Map<number, number>();
+    for (const c of (customers ?? [])) {
+      const cOrders = allOrders?.filter((o) => o.customerId === c.id) ?? [];
+      const unpaid = cOrders.filter((o) => o.status !== 'Refunded' && o.status !== 'Completed').reduce((sum, o) => sum + balanceOf(o), 0);
+      map.set(c.id, Number(unpaid.toFixed(2)));
+    }
+    return map;
+  }, [customers, allOrders]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -125,6 +140,7 @@ export default function Customers() {
               <div className="mt-3 flex items-center gap-2">
                 <span className="rounded-full bg-brand-50 px-2.5 py-1 text-[11px] font-bold text-brand-600">{money(c.totalSpend)} spend</span>
                 <span className="rounded-full bg-[#F3F4F6] px-2.5 py-1 text-[11px] font-bold text-ink">{c.orderCount} orders</span>
+                {customerBalances.get(c.id!) > 0 && <span className="ml-2 rounded-full bg-red-500 text-white text-[10px] font-bold">Owes GH₵{customerBalances.get(c.id!)}</span>}
               </div>
               {c.lastPurchase && <p className="mt-2 text-[11px] text-faint">Last purchase {new Date(c.lastPurchase).toLocaleDateString()}</p>}
             </div>
