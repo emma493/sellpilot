@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { ChevronRight, Plus, ShoppingCart, X, Zap } from 'lucide-react';
+import { ChevronRight, Clock, Plus, ShoppingCart, X, Zap } from 'lucide-react';
 import { toast } from 'sonner';
 import { db, type LastReceipt, type Payment } from '../../lib/db';
 import { addToCart, changeQty, checkout, setLineDiscount } from '../../lib/cartOps';
+import { autoDeleteOldHolds, deleteHold, listHolds, restoreHold, saveHold } from '../../lib/heldCartOps';
 import { money } from '../../lib/utils';
 import ProductCard from '../../components/ProductCard';
 import { orderToReceipt } from '../orders/Orders';
@@ -40,6 +41,8 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
   const [customerPhone, setCustomerPhone] = useState('');
   /** lineId -> selected IMEIs for tracked cart lines */
   const [selectedImeis, setSelectedImeis] = useState<Record<number, string[]>>({});
+  /** Held carts count (shown on CartPanel button) */
+  const [holdCount, setHoldCount] = useState(0);
 
   const productsRaw = useLiveQuery(() => db.products.orderBy('name').toArray(), []);
   const products = productsRaw ? productsRaw.filter((p) => !p.isArchived) : [];
@@ -51,6 +54,21 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
       if (!Number.isNaN(v)) setTax(v);
     }
   }, [taxSetting?.value]);
+
+  // Auto-delete holds older than 24 hours on app start.
+  useEffect(() => {
+    autoDeleteOldHolds().then((deleted) => {
+      if (deleted > 0) {
+        toast.info(`Auto-deleted ${deleted} expired held cart(s) (older than 24h).`);
+      }
+      refreshHoldCount();
+    });
+  }, []);
+
+  const refreshHoldCount = async () => {
+    const holds = await listHolds();
+    setHoldCount(holds.length);
+  };
 
   const f = useProductFilters(products);
   const { detailed, sub, disc, taxAmt, total, count } = useCartDetails(saleDiscount, tax);
@@ -150,6 +168,79 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
     }
   }
 
+  async function handleHold() {
+    if (!user || detailed.length === 0) {
+      toast.error('Cart is empty');
+      return;
+    }
+    const label = window.prompt('Label for this hold (optional):', '');
+    await saveHold({
+      workerId: user.id!,
+      workerName: user.fullName,
+      saleDiscountPct: saleDiscount,
+      taxPct: tax,
+      lines: detailed.map((d) => ({
+        productId: d.line.productId,
+        quantity: d.line.quantity,
+        selectedSpecs: d.line.selectedSpecs,
+        selectedColor: d.line.selectedColor,
+        discountPct: d.line.discountPct ?? 0,
+        imeis: selectedImeis[d.line.id ?? 0] ?? [],
+      })),
+      customerName: customerName || undefined,
+      customerPhone: customerPhone || undefined,
+      label: label || undefined,
+    });
+    toast.success('Cart held');
+    setSaleDiscount(0);
+    setTax(0);
+    setCustomerName('');
+    setCustomerPhone('');
+    setSelectedImeis({});
+    await refreshHoldCount();
+  }
+
+  async function handleResumeHold(heldCartId: number) {
+    if (!user) return;
+    // If current cart has items, ask to swap.
+    if (detailed.length > 0) {
+      if (!window.confirm('Current cart has items. Replace with held cart?')) return;
+    }
+    const held = await restoreHold(heldCartId);
+    if (!held) {
+      toast.error('Hold not found');
+      await refreshHoldCount();
+      return;
+    }
+    // Check stock for each line and warn about unavailable items.
+    const unavailable: string[] = [];
+    for (const line of held.lines) {
+      const p = await db.products.get(line.productId);
+      if (!p || (p.stock ?? 0) < line.quantity) {
+        unavailable.push(line.productName);
+      }
+    }
+    if (unavailable.length > 0) {
+      toast.error(
+        `Out of stock: ${unavailable.join(', ')}. These lines were not restored.`,
+      );
+    }
+    // Apply held cart settings.
+    setSaleDiscount(held.saleDiscountPct);
+    setTax(held.taxPct);
+    setCustomerName(held.customerName ?? '');
+    setCustomerPhone(held.customerPhone ?? '');
+    toast.success(`Resumed hold "${held.label || held.id}"`);
+    await refreshHoldCount();
+  }
+
+  async function handleDeleteHold(heldCartId: number) {
+    if (!window.confirm('Delete this held cart?')) return;
+    await deleteHold(heldCartId);
+    toast.success('Hold deleted');
+    await refreshHoldCount();
+  }
+
   const panel = (
     <CartPanel
       detailed={detailed}
@@ -170,6 +261,9 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
       selectedImeis={selectedImeis}
       availableImeis={availableImeis}
       onSelectImei={onSelectImei}
+      holdCount={holdCount}
+      onResumeHold={handleResumeHold}
+      onDeleteHold={handleDeleteHold}
     />
   );
 
@@ -212,6 +306,13 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
           <GradientButton onClick={openCheckout}>
             <Plus size={15} strokeWidth={2.5} /> Create Order
           </GradientButton>
+          <button
+            onClick={handleHold}
+            disabled={detailed.length === 0}
+            className="h-10 rounded-full bg-[#F3F4F6] px-4 text-[13px] font-bold text-ink transition hover:bg-[#E9EBEF] disabled:opacity-50 flex items-center gap-2"
+          >
+            <Clock size={14} /> Hold
+          </button>
         </div>
       </div>
 

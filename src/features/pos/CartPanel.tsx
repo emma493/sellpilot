@@ -1,9 +1,18 @@
 import { useState } from 'react';
-import { BadgePercent, Minus, Plus, ShoppingCart, Trash2, X } from 'lucide-react';
+import {
+  BadgePercent,
+  Clock,
+  Minus,
+  Plus,
+  ShoppingCart,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type { CartLine, Product } from '../../lib/db';
 import { lineTotal } from '../../lib/cartOps';
 import { placeholderSVG, productImageSrc } from '../../lib/images';
 import { cn, money } from '../../lib/utils';
+import { listHolds } from '../../lib/heldCartOps';
 
 export interface DetailedLine {
   line: CartLine;
@@ -31,6 +40,10 @@ interface CartPanelProps {
   /** productId -> available in-stock IMEIs */
   availableImeis: Record<number, string[]>;
   onSelectImei: (lineId: number, imei: string) => void;
+  /** Held carts */
+  holdCount: number;
+  onResumeHold: (heldCartId: number) => void;
+  onDeleteHold: (heldCartId: number) => void;
 }
 
 function LineThumb({ product }: { product: Product }) {
@@ -62,8 +75,27 @@ export default function CartPanel({
   selectedImeis,
   availableImeis,
   onSelectImei,
+  holdCount,
+  onResumeHold,
+  onDeleteHold,
 }: CartPanelProps) {
   const count = detailed.reduce((s, d) => s + d.line.quantity, 0);
+  const [heldOpen, setHeldOpen] = useState(false);
+  const [heldCarts, setHeldCarts] = useState<Array<{ id: number; workerName: string; label?: string; heldAt: string; total: number; lineCount: number }>>([]);
+
+  async function loadHeldCarts() {
+    const holds = await listHolds();
+    setHeldCarts(
+      holds.map((h) => ({
+        id: h.id!,
+        workerName: h.workerName,
+        label: h.label,
+        heldAt: h.heldAt,
+        total: h.total,
+        lineCount: h.lines.length,
+      })),
+    );
+  }
 
   return (
     <div className="flex flex-col">
@@ -72,14 +104,30 @@ export default function CartPanel({
           Cart
           <span className="rounded-full bg-brand-50 px-2.5 py-0.5 text-xs font-extrabold text-brand-600">{count}</span>
         </h2>
-        {detailed.length > 0 && (
+        <div className="flex gap-2">
+          {detailed.length > 0 && (
+            <button
+              onClick={onClear}
+              className="rounded-full bg-[#FFF4EE] px-3 py-1 text-[11px] font-bold text-brand-600 transition hover:bg-brand-100"
+            >
+              Clear
+            </button>
+          )}
           <button
-            onClick={onClear}
-            className="rounded-full bg-[#FFF4EE] px-3 py-1 text-[11px] font-bold text-brand-600 transition hover:bg-brand-100"
+            onClick={async () => {
+              await loadHeldCarts();
+              setHeldOpen(true);
+            }}
+            className={`rounded-full px-3 py-1 text-[11px] font-bold transition ${
+              holdCount > 0
+                ? 'bg-red-50 text-red-600 border border-red-200 hover:bg-red-100'
+                : 'bg-[#F3F4F6] text-ink hover:bg-[#E9EBEF]'
+            }`}
           >
-            Clear
+            <Clock size={12} />
+            Held {holdCount > 0 ? `(${holdCount})` : ''}
           </button>
-        )}
+        </div>
       </div>
 
       <div className="thin-scroll mt-4 max-h-[320px] space-y-3 overflow-y-auto pr-0.5">
@@ -263,6 +311,89 @@ export default function CartPanel({
       <p className="mt-2 flex items-center justify-center gap-1 text-[11px] text-faint">
         <Trash2 size={11} className="hidden" /> Stock is checked again at checkout.
       </p>
+
+      {/* Held carts slide-over */}
+      <div
+        className={cn(
+          'fixed inset-0 z-50 grid place-items-center bg-black/40',
+          heldOpen ? '' : 'hidden',
+        )}
+        onClick={() => setHeldOpen(false)}
+      >
+        <div
+          className="absolute inset-y-0 right-0 flex w-[360px] max-w-[92vw] flex-col rounded-l-[24px] bg-white shadow-shell"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center justify-between border-b border-[#F3F4F6] px-5 py-4">
+            <h3 className="text-[16px] font-bold text-ink">Held Carts</h3>
+            <button
+              onClick={() => setHeldOpen(false)}
+              title="Close"
+              className="grid h-9 w-9 place-items-center rounded-full bg-[#F3F4F6] text-ink transition hover:bg-[#E9EBEF]"
+            >
+              <X size={16} />
+            </button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 thin-scroll">
+            {heldCarts.length === 0 ? (
+              <div className="text-center py-8">
+                <p className="text-[13px] text-muted">No held carts.</p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {heldCarts.map((h) => (
+                  <div
+                    key={h.id}
+                    className="border border-[#F3F4F6] rounded-2xl p-3 bg-[#F9FAFB]"
+                  >
+                    <div className="flex justify-between items-start mb-2">
+                      <div>
+                        <p className="text-sm font-bold text-ink truncate">
+                          {h.label || `Hold ${h.id}`}
+                        </p>
+                        <p className="text-[11px] text-muted">
+                          {new Date(h.heldAt).toLocaleString()} · {h.workerName}
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => {
+                          setHeldOpen(false);
+                          onResumeHold(h.id);
+                        }}
+                        className="h-7 w-7 rounded-full bg-brand-50 text-brand-600 flex items-center justify-center hover:bg-brand-100"
+                        title="Resume"
+                      >
+                        <Plus size={11} />
+                      </button>
+                    </div>
+                    <div className="flex justify-between items-center mb-2">
+                      <span className="text-xs text-muted">{h.lineCount} item{h.lineCount === 1 ? '' : 's'}</span>
+                      <span className="text-xs font-bold text-ink">{money(h.total)}</span>
+                    </div>
+                    <button
+                      onClick={() => {
+                        setHeldOpen(false);
+                        onDeleteHold(h.id);
+                      }}
+                      className="text-[11px] font-bold text-red-500 transition hover:text-red-700"
+                    >
+                      Delete hold
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="border-t border-[#F3F4F6] p-4">
+            <button
+              onClick={() => setHeldOpen(false)}
+              className="w-full h-10 rounded-full bg-[#F3F4F6] text-[13px] font-bold text-ink transition hover:bg-[#E9EBEF]"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

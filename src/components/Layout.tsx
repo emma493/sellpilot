@@ -18,6 +18,8 @@ import { useAuth, type SessionUser } from '../store/AuthContext';
 import { db } from '../lib/db';
 import { cn } from '../lib/utils';
 import { initials } from '../lib/utils';
+import { toast } from 'sonner';
+import { listHolds } from '../lib/heldCartOps';
 
 function navFor(user: SessionUser | null) {
   if (user?.role === 'Manager') {
@@ -142,7 +144,14 @@ function TopBar() {
           {user ? initials(user.fullName) : '?'}
         </div>
         <button
-          onClick={() => {
+          onClick={async () => {
+            const holds = await listHolds();
+            if (holds.length > 0) {
+              toast.error(
+                `Cannot sign out: ${holds.length} held cart(s) exist. Resume or delete them first.`,
+              );
+              return;
+            }
             logout();
             navigate('/login');
           }}

@@ -188,6 +188,7 @@ export interface HeldCart {
   id?: number;
   workerId: number;
   workerName: string;
+  label?: string; // short user-friendly name for this hold
   customerName?: string;
   customerPhone?: string;
   saleDiscountPct: number;
@@ -197,7 +198,7 @@ export interface HeldCart {
   discount: number;
   tax: number;
   total: number;
-  createdAt: string;
+  heldAt: string; // ISO timestamp when the cart was held
   updatedAt: string;
 }
 
@@ -384,7 +385,7 @@ class SellPilotDB extends Dexie {
         settings: '++id, &key',
         stockMovements: '++id, productId, type, timestamp',
         serials: '&imei, productId, status',
-        heldCarts: '++id, updatedAt',
+        heldCarts: '++id, heldAt, workerId',
       })
       .upgrade(async (tx) => {
         // Backfill paymentBreakdown and payments on existing orders from paymentMethod.
