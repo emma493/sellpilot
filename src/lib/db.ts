@@ -82,6 +82,7 @@ export interface LastReceipt {
   pay: string;
   cashier: string;
   ts: string;
+  payments?: Payment[];
 }
 
 export interface OrderItem {
@@ -99,8 +100,11 @@ export interface OrderItem {
 export type OrderStatus = 'Completed' | 'Refunded';
 
 export interface Payment {
-  method: 'Cash' | 'Card' | 'Transfer' | 'MoMo';
+  method: 'Cash' | 'MoMo' | 'Card' | 'Transfer';
   amount: number;
+  network?: 'MTN' | 'Telecel' | 'AirtelTigo'; // MoMo only
+  reference?: string; // MoMo transaction ID
+  payerPhone?: string; // normalized +233…
 }
 
 export interface CheckoutInput {
@@ -125,6 +129,7 @@ export interface Order {
   totalAmount: number;
   paymentMethod: string;
   paymentBreakdown?: Record<string, number>; // e.g. { Cash: 1000, MoMo: 500 }
+  payments?: Payment[]; // full split-payment list
   status: OrderStatus;
   timestamp: string;
   refundReason?: string;
@@ -382,11 +387,12 @@ class SellPilotDB extends Dexie {
         heldCarts: '++id, updatedAt',
       })
       .upgrade(async (tx) => {
-        // Backfill paymentBreakdown on existing orders from paymentMethod.
+        // Backfill paymentBreakdown and payments on existing orders from paymentMethod.
         const orders = await tx.table('orders').toArray();
         for (const o of orders) {
           await tx.table('orders').update(o.id!, {
             paymentBreakdown: { [o.paymentMethod]: o.totalAmount },
+            payments: [{ method: o.paymentMethod as Payment['method'], amount: o.totalAmount }],
           });
         }
       });

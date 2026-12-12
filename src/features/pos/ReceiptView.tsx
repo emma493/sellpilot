@@ -37,6 +37,19 @@ export default function ReceiptView({ receipt }: ReceiptViewProps) {
           )}
         </div>
       )}
+      {receipt.payments && receipt.payments.length > 0 && (
+        <div className="my-1 text-[10px] text-faint border-t border-[#F3F4F6] pt-2">
+          {receipt.payments.map((p, i) => (
+            <div key={i} className="flex justify-between text-xs">
+              <span className="ml-2">{p.method}{p.network ? ` (${p.network})` : ''}</span>
+              <span className="font-bold">{money(p.amount)}</span>
+              {p.reference && (
+                <div className="text-[9px] text-faint ml-4">Ref: {p.reference}</div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
       <p className="my-2 text-xs text-faint">--------------------------------</p>
       <div className="text-xs">
         <div className="flex justify-between">

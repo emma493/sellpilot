@@ -31,6 +31,7 @@ export function orderToReceipt(o: Order): LastReceipt {
     pay: o.paymentMethod,
     cashier: o.workerName,
     ts: o.timestamp,
+    payments: o.payments,
   };
 }
 

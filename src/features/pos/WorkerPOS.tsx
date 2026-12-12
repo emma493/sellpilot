@@ -27,11 +27,11 @@ import ReceiptModal from './ReceiptModal';
 
 export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
   const { user } = useAuth();
-  const [payMethod, setPayMethod] = useState('Cash');
   const [saleDiscount, setSaleDiscount] = useState(0);
   const [tax, setTax] = useState(0);
-  const [tendered, setTendered] = useState(0);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
+  /** Split payments: list of { method, amount, network?, reference?, payerPhone? } */
+  const [payments, setPayments] = useState<Payment[]>([]);
   const [busy, setBusy] = useState(false);
   const [receipt, setReceipt] = useState<LastReceipt | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -105,7 +105,8 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
         }
       }
     }
-    setTendered(Number(total.toFixed(2)));
+    // Initialize payments with total as Cash.
+    setPayments([{ method: 'Cash', amount: total }]);
     setCheckoutOpen(true);
   }
 
@@ -124,15 +125,14 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
     [],
   );
 
-  async function handleCompleteSale() {
+  async function handleCompleteSale(paymentsToUse?: Payment[]) {
     if (!user || detailed.length === 0 || busy) return;
     setBusy(true);
-    const payments: Payment[] = [{ method: payMethod as Payment['method'], amount: total }];
     const res = await checkout({
       worker: { id: user.id!, name: user.fullName, role: user.role },
       saleDiscountPct: saleDiscount,
       taxPct: tax,
-      payments,
+      payments: paymentsToUse ?? payments,
       customer: {
         name: customerName || undefined,
         phone: customerPhone || undefined,
@@ -370,17 +370,22 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
       <CheckoutModal
         open={checkoutOpen}
         total={total}
-        payMethod={payMethod}
-        setPayMethod={setPayMethod}
-        tendered={tendered}
-        setTendered={setTendered}
         busy={busy}
         customerName={customerName}
         setCustomerName={setCustomerName}
         customerPhone={customerPhone}
         setCustomerPhone={setCustomerPhone}
         onClose={() => setCheckoutOpen(false)}
-        onComplete={handleCompleteSale}
+        onComplete={(res) => {
+          setCheckoutOpen(false);
+          if (res.change && res.change > 0) {
+            toast.info(`Change due: GH₵${res.change.toLocaleString()}`);
+          }
+          if (res.ok && res.payments) {
+            setPayments(res.payments);
+            handleCompleteSale(res.payments);
+          }
+        }}
       />
       <ReceiptModal receipt={receipt} onClose={() => setReceipt(null)} />
     </div>

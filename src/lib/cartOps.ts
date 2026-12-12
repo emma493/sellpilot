@@ -135,6 +135,17 @@ export async function checkout(input: CheckoutInput):
     return { ok: false, error: 'Tax rate must be between 0 and 100.' };
   }
 
+  // Validate every payment amount > 0.
+  for (const p of payments) {
+    if (!Number.isFinite(p.amount) || p.amount <= 0) {
+      return { ok: false, error: `Payment amount for ${p.method} must be greater than zero.` };
+    }
+    // MoMo requires a reference.
+    if (p.method === 'MoMo' && (!p.reference || !p.reference.trim())) {
+      return { ok: false, error: 'MoMo transaction reference is required.' };
+    }
+  }
+
   // Validate split payments cover the total.
   const paidTotal = payments.reduce((s, p) => s + p.amount, 0);
   if (!Number.isFinite(paidTotal) || paidTotal < 0) {
@@ -142,6 +153,20 @@ export async function checkout(input: CheckoutInput):
   }
   if (paidTotal < roundedTotal) {
     return { ok: false, error: 'Payments do not cover the total.' };
+  }
+
+  // Only Cash may exceed what is owed (excess = change).
+  // Non-cash payments must each be ≤ the remaining amount after prior non-cash payments.
+  let remaining = roundedTotal;
+  for (const p of payments) {
+    if (p.method === 'Cash') continue;
+    if (p.amount > remaining) {
+      return {
+        ok: false,
+        error: `${p.method} payment (GH₵${p.amount.toLocaleString()}) exceeds remaining balance (GH₵${remaining.toLocaleString()}). Only Cash may exceed the balance.`,
+      };
+    }
+    remaining -= p.amount;
   }
 
   // Build payment breakdown record: sum amounts by method.
@@ -211,6 +236,7 @@ export async function checkout(input: CheckoutInput):
         totalAmount: roundedTotal,
         paymentMethod,
         paymentBreakdown: breakdown,
+        payments,
         status: 'Completed',
         timestamp: now,
       };
