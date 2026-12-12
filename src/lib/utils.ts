@@ -1,5 +1,6 @@
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
+import type { SellPilotDB, Serial } from './db';
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -60,4 +61,49 @@ export function isValidImei(v: string): boolean {
     sum += d;
   }
   return sum % 10 === 0;
+}
+
+export interface ScanResult {
+  type: 'imei' | 'barcode' | 'search' | 'none';
+  productId?: number;
+  imei?: string;
+}
+
+/** Resolve a scanner/keyboard scan code.
+ *
+ *  - 15 digits passing isValidImei + found as in_stock serial → type 'imei'
+ *  - 8-14 digits matching Product.barcode → type 'barcode'
+ *  - anything else → type 'search' (treat as normal search text)
+ *  - empty / no match → type 'none'
+ */
+export async function resolveScan(
+  raw: string,
+  dbInstance: SellPilotDB,
+): Promise<ScanResult> {
+  const code = raw.trim();
+  if (!code) return { type: 'none' };
+
+  // 15 digits → possible IMEI
+  if (code.length === 15 && isValidImei(code)) {
+    const serial = await dbInstance.serials
+      .where('imei')
+      .equals(code)
+      .filter((s: Serial) => s.status === 'in_stock')
+      .first();
+    if (serial) {
+      return { type: 'imei', productId: serial.productId, imei: code };
+    }
+    return { type: 'none' };
+  }
+
+  // 8-14 digits → barcode lookup
+  if (code.length >= 8 && code.length <= 14 && /^\d+$/.test(code)) {
+    const product = await dbInstance.products.where('barcode').equals(code).first();
+    if (product) {
+      return { type: 'barcode', productId: product.id! };
+    }
+    return { type: 'none' };
+  }
+
+  return { type: 'search' };
 }

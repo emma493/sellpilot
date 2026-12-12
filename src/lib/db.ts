@@ -46,6 +46,8 @@ export interface Product {
   isArchived?: boolean;
   /** True for phones: each unit gets a unique IMEI. */
   tracksImei?: boolean;
+  /** Optional barcode/EAN for scanner lookup at the POS. */
+  barcode?: string;
 }
 
 export interface CartLine {
@@ -219,7 +221,7 @@ export interface Setting {
   value: string;
 }
 
-class SellPilotDB extends Dexie {
+export class SellPilotDB extends Dexie {
   users!: Table<User, number>;
   products!: Table<Product, number>;
   cart!: Table<CartLine, number>;
@@ -377,7 +379,7 @@ class SellPilotDB extends Dexie {
     this.version(5)
       .stores({
         users: '++id, &email, role, isActive, createdAt',
-        products: '++id, name, brand, category, price, stock',
+        products: '++id, name, brand, category, price, stock, barcode',
         cart: '++id, productId',
         orders: '++id, orderNumber, workerId, customerId, customerName, customerPhone, timestamp, status',
         workerLogs: '++id, workerId, timestamp, actionType',

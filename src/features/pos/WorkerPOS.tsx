@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import { db, type LastReceipt, type Payment } from '../../lib/db';
 import { addToCart, changeQty, checkout, setLineDiscount } from '../../lib/cartOps';
 import { autoDeleteOldHolds, deleteHold, listHolds, restoreHold, saveHold } from '../../lib/heldCartOps';
-import { money } from '../../lib/utils';
+import { money, resolveScan } from '../../lib/utils';
 import ProductCard from '../../components/ProductCard';
 import { orderToReceipt } from '../orders/Orders';
 import {
@@ -241,6 +241,67 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
     await refreshHoldCount();
   }
 
+  async function handleScan(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const code = e.currentTarget.value;
+    if (!code) return;
+
+    const result = await resolveScan(code, db);
+
+    if (result.type === 'none') {
+      toast.error(`Unknown code: ${code}`);
+      e.currentTarget.value = '';
+      return;
+    }
+
+    if (result.type === 'search') {
+      // Not a scan code; leave the text for normal search.
+      return;
+    }
+
+    if (!result.productId) {
+      toast.error(`Could not resolve: ${code}`);
+      e.currentTarget.value = '';
+      return;
+    }
+
+    const p = await db.products.get(result.productId);
+    if (!p) {
+      toast.error('Product not found.');
+      e.currentTarget.value = '';
+      return;
+    }
+
+    if ((p.stock ?? 0) <= 0) {
+      toast.error('Out of stock');
+      e.currentTarget.value = '';
+      return;
+    }
+
+    await addToCart(p);
+
+    if (result.type === 'imei' && result.imei && p.tracksImei) {
+      const imei = result.imei;
+      // Find the cart line we just added and assign the scanned IMEI.
+      const cartLines = await db.cart.where('productId').equals(p.id!).toArray();
+      const newLine = cartLines.find((l) => !l.imeis || l.imeis.length === 0);
+      if (newLine && newLine.id != null) {
+        await db.cart.update(newLine.id, { imeis: [imei] });
+        const lineId = newLine.id;
+        setSelectedImeis((prev) => ({
+          ...prev,
+          [lineId]: [imei],
+        }));
+      }
+    }
+
+    toast.success(
+      result.type === 'imei' ? `Added ${p.name} (IMEI: ${result.imei})` : `Added ${p.name}`,
+    );
+    e.currentTarget.value = '';
+  }
+
   const panel = (
     <CartPanel
       detailed={detailed}
@@ -279,7 +340,8 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
           <SearchInput
             value={f.query}
             onChange={(e) => f.setQuery(e.target.value)}
-            placeholder="Search phones, brands, specs…"
+            onKeyDown={handleScan}
+            placeholder="Search phones, brands, specs… scan barcode or IMEI then Enter"
             className="w-44 md:w-60"
           />
           <span className="xl:hidden">
