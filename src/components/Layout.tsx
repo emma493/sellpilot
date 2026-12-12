@@ -31,6 +31,7 @@ function navFor(user: SessionUser | null) {
       { to: '/analytics', label: 'Analytics', icon: PieChart },
       { to: '/image-audit', label: 'Image Audit', icon: ImageIcon },
       { to: '/settings', label: 'Settings', icon: SettingsIcon },
+      { to: '/expenses', label: 'Expenses', icon: Milk },
     ];
   }
   return [
