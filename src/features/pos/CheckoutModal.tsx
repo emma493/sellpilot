@@ -8,6 +8,7 @@ const METHODS: Array<{ id: Payment['method']; icon: any; label: string }> = [
   { id: 'MoMo', icon: Phone, label: 'MoMo' },
   { id: 'Card', icon: CreditCard, label: 'Card' },
   { id: 'Transfer', icon: ArrowLeftRight, label: 'Transfer' },
+  { id: 'Credit note', icon: CreditCard, label: 'Credit note' },
 ];
 
 const NETWORKS: Array<{ id: Payment['network']; label: string }> = [

@@ -253,19 +253,50 @@ export function EmptyState({ title, hint }: { title: string; hint: string }) {
 
 export interface RefundModalProps {
   order: Order;
-  onConfirm: (reason: string) => void;
+  onConfirm: (items: { productId: number; quantity: number; imeis?: string[] }[], reason: string) => void;
   onClose: () => void;
   busy?: boolean;
 }
 
 export function RefundModal({ order, onConfirm, onClose, busy }: RefundModalProps) {
   const [reason, setReason] = useState('');
+  const [qtys, setQtys] = useState<Record<number, number>>({});
 
   const reasons = ['Customer returned', 'Faulty', 'Wrong item', 'Other'];
+
+  // Refundable quantity per item = sold - already refunded.
+  const refundableByItem = new Map<number, number>();
+  for (const item of order.items) {
+    const alreadyRefunded = (order.refunds ?? []).reduce((sum, r) => {
+      const ri = r.items.find((x) => x.productId === item.productId);
+      return sum + (ri ? ri.quantity : 0);
+    }, 0);
+    refundableByItem.set(item.productId, Math.max(0, item.quantity - alreadyRefunded));
+  }
+
+  const totalRefundAmount = order.items.reduce((sum, item) => {
+    const qty = qtys[item.productId] ?? 0;
+    if (qty === 0) return sum;
+    const totalSubtotal = order.items.reduce((s, i) => s + i.subtotal, 0);
+    if (totalSubtotal <= 0) return sum;
+    const unitValue = (item.subtotal / item.quantity) * (order.totalAmount / totalSubtotal);
+    return sum + Number((unitValue * qty).toFixed(2));
+  }, 0);
 
   function handleKeyDown(e: React.KeyboardEvent) {
     if (e.key === 'Escape') onClose();
   }
+
+  function adjustQty(productId: number, delta: number) {
+    const current = qtys[productId] ?? 0;
+    const refundable = refundableByItem.get(productId) ?? 0;
+    const next = Math.max(0, Math.min(refundable, current + delta));
+    setQtys((prev) => ({ ...prev, [productId]: next }));
+  }
+
+  const selectedItems = order.items.filter((i) => (qtys[i.productId] ?? 0) > 0);
+  const hasSelection = selectedItems.length > 0;
+  const isFaulty = reason === 'Faulty';
 
   return (
     <div
@@ -290,6 +321,49 @@ export function RefundModal({ order, onConfirm, onClose, busy }: RefundModalProp
         </p>
 
         <div className="mt-4">
+          <label className="block text-xs font-semibold text-ink mb-1">Items to refund</label>
+          <div className="mt-2 space-y-2">
+            {order.items.map((item) => {
+              const refundable = refundableByItem.get(item.productId) ?? 0;
+              const qty = qtys[item.productId] ?? 0;
+              const totalSubtotal = order.items.reduce((s, i) => s + i.subtotal, 0);
+              const unitRefund = totalSubtotal > 0
+                ? Number(((item.subtotal / item.quantity) * (order.totalAmount / totalSubtotal)).toFixed(2))
+                : 0;
+              const itemRefund = Number((unitRefund * qty).toFixed(2));
+              return (
+                <div key={item.productId} className="flex justify-between items-center mb-1">
+                  <div className="flex-1 min-w-0">
+                    <p className="text-xs font-bold text-ink truncate">{item.productName}</p>
+                    <p className="text-[11px] text-muted">
+                      Sold ×{item.quantity} · refundable ×{refundable}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => adjustQty(item.productId, -1)}
+                      disabled={qty <= 0}
+                      className="h-7 w-7 rounded-full bg-[#F3F4F6] text-[11px] font-bold text-ink transition hover:bg-[#E9EBEF] disabled:opacity-50"
+                    >
+                      −
+                    </button>
+                    <span className="w-8 text-center text-[12px] font-bold text-ink">{qty}</span>
+                    <button
+                      onClick={() => adjustQty(item.productId, 1)}
+                      disabled={qty >= refundable}
+                      className="h-7 w-7 rounded-full bg-[#F3F4F6] text-[11px] font-bold text-ink transition hover:bg-[#E9EBEF] disabled:opacity-50"
+                    >
+                      +
+                    </button>
+                    <span className="text-[11px] font-bold text-ink">{money(itemRefund)}</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="mt-4">
           <label className="block text-xs font-semibold text-ink mb-1">Reason</label>
           <select
             value={reason}
@@ -305,6 +379,16 @@ export function RefundModal({ order, onConfirm, onClose, busy }: RefundModalProp
           </select>
         </div>
 
+        <div className="mt-4">
+          <label className="block text-xs font-semibold text-ink mb-1">Refund amount</label>
+          <p className="text-[16px] font-extrabold text-ink">{money(totalRefundAmount)}</p>
+          {isFaulty && (
+            <p className="mt-1 text-[11px] text-red-500 font-semibold">
+              Faulty items will be recorded as damaged, not restocked.
+            </p>
+          )}
+        </div>
+
         <div className="mt-6 flex gap-2">
           <button
             onClick={onClose}
@@ -314,13 +398,18 @@ export function RefundModal({ order, onConfirm, onClose, busy }: RefundModalProp
           </button>
           <button
             onClick={() => {
-              if (!reason) return;
-              onConfirm(reason);
+              if (!reason || !hasSelection) return;
+              const items = selectedItems.map((i) => ({
+                productId: i.productId,
+                quantity: qtys[i.productId]!,
+                imeis: i.imeis,
+              }));
+              onConfirm(items, reason);
             }}
-            disabled={busy || !reason}
+            disabled={busy || !hasSelection || !reason}
             className="h-11 flex-[2] rounded-full bg-gradient-to-br from-red-500 to-red-600 text-[13px] font-bold text-white shadow-glow transition disabled:opacity-60"
           >
-            {busy ? 'Processing…' : `Refund ${money(order.totalAmount)}`}
+            {busy ? 'Processing…' : `Refund ${money(totalRefundAmount)}`}
           </button>
         </div>
       </div>

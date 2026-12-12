@@ -99,10 +99,12 @@ export interface OrderItem {
   imeis?: string[]; // frozen at sale time, one per unit when tracksImei
 }
 
-export type OrderStatus = 'Completed' | 'Refunded';
+export type OrderStatus = 'Completed' | 'Partially refunded' | 'Refunded';
+
+export type PaymentMethod = 'Cash' | 'MoMo' | 'Card' | 'Transfer' | 'Credit note';
 
 export interface Payment {
-  method: 'Cash' | 'MoMo' | 'Card' | 'Transfer';
+  method: PaymentMethod;
   amount: number;
   network?: 'MTN' | 'Telecel' | 'AirtelTigo'; // MoMo only
   reference?: string; // MoMo transaction ID
@@ -115,6 +117,18 @@ export interface CheckoutInput {
   taxPct: number;
   payments: Payment[];
   customer?: { name?: string; phone?: string };
+  exchangeOf?: string; // orderNumber this order was exchanged from
+}
+
+export interface RefundRecord {
+  id: string;
+  timestamp: string;
+  byId: number;
+  byName: string;
+  reason: string;
+  items: { productId: number; quantity: number; amount: number; imeis?: string[] }[];
+  amount: number;
+  restock: boolean; // false when reason is Faulty
 }
 
 export interface Order {
@@ -137,6 +151,8 @@ export interface Order {
   refundReason?: string;
   refundedAt?: string;
   refundedBy?: string;
+  refunds?: RefundRecord[]; // history of partial/full refunds on this order
+  exchangeOf?: string; // orderNumber this order was exchanged from
 }
 
 export interface WorkerLog {
@@ -167,7 +183,7 @@ export interface Serial {
   id?: number;
   imei: string;
   productId: number;
-  status: 'in_stock' | 'sold';
+  status: 'in_stock' | 'sold' | 'faulty';
   orderNumber?: string;
   addedAt: string;
   soldAt?: string;
@@ -390,12 +406,13 @@ export class SellPilotDB extends Dexie {
         heldCarts: '++id, heldAt, workerId',
       })
       .upgrade(async (tx) => {
-        // Backfill paymentBreakdown and payments on existing orders from paymentMethod.
+        // Backfill paymentBreakdown, payments, and refunds on existing orders from paymentMethod.
         const orders = await tx.table('orders').toArray();
         for (const o of orders) {
           await tx.table('orders').update(o.id!, {
             paymentBreakdown: { [o.paymentMethod]: o.totalAmount },
-            payments: [{ method: o.paymentMethod as Payment['method'], amount: o.totalAmount }],
+            payments: [{ method: o.paymentMethod as PaymentMethod, amount: o.totalAmount }],
+            refunds: [],
           });
         }
       });

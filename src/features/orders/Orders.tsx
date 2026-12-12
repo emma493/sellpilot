@@ -3,11 +3,13 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { Eye, Printer } from 'lucide-react';
 import { db, type LastReceipt, type Order, type OrderStatus } from '../../lib/db';
 import { money } from '../../lib/utils';
+import { toast } from 'sonner';
 import { CategoryPill, EmptyState, RefundModal, SearchInput, StatusBadge } from '../../components/ui';
 import { useAuth } from '../../store/AuthContext';
 import ReceiptModal from '../pos/ReceiptModal';
+import { partialRefund } from '../../lib/refundOps';
 
-const TABS = ['All Orders', 'Completed', 'Refunded'] as const;
+const TABS = ['All Orders', 'Completed', 'Partially refunded', 'Refunded'] as const;
 
 /** Convert a saved Order into a LastReceipt for printing. */
 export function orderToReceipt(o: Order): LastReceipt {
@@ -62,80 +64,23 @@ export default function Orders() {
     setRefundModalOpen(true);
   }
 
-  async function handleRefundConfirm(reason: string) {
+  async function handleRefundConfirm(
+    items: { productId: number; quantity: number; imeis?: string[] }[],
+    reason: string,
+  ) {
     const o = refundTarget;
     if (!o || o.id == null) return;
     setRefundBusy(true);
     try {
-      await db.transaction(
-        'rw',
-        [db.orders, db.products, db.workerLogs, db.customers, db.stockMovements, db.serials],
-        async () => {
-        await db.orders.update(o.id!, {
-          status: 'Refunded',
-          refundReason: reason,
-          refundedAt: new Date().toISOString(),
-          refundedBy: user!.fullName,
-        });
-        for (const item of o.items) {
-          const p = await db.products.get(item.productId);
-          if (p) {
-            const before = p.stock ?? 0;
-            let after: number;
-            if (p.tracksImei) {
-              // Flip the sold serials back to in_stock.
-              const lineImeis = item.imeis ?? [];
-              for (const imei of lineImeis) {
-                const serial = await db.serials.where('imei').equals(imei).first();
-                if (serial && serial.status === 'sold' && serial.orderNumber === o.orderNumber) {
-                  await db.serials.update(serial.id!, {
-                    status: 'in_stock',
-                    orderNumber: undefined,
-                    soldAt: undefined,
-                  });
-                }
-              }
-              after = await db.serials
-                .where('productId')
-                .equals(item.productId)
-                .filter((s) => s.status === 'in_stock')
-                .count();
-            } else {
-              after = before + item.quantity;
-            }
-            await db.products.update(item.productId, { stock: after });
-            await db.stockMovements.add({
-              productId: item.productId,
-              type: 'refund',
-              delta: item.quantity,
-              before,
-              after,
-              note: `Refund ${o.orderNumber}`,
-              userId: user!.id!,
-              userName: user!.fullName,
-              timestamp: new Date().toISOString(),
-            });
-          }
-        }
-        // Reverse the customer's lifetime totals for this refunded order.
-        if (o.customerId != null) {
-          const customer = await db.customers.get(o.customerId);
-          if (customer) {
-            await db.customers.update(o.customerId, {
-              totalSpend: Math.max(0, Number((customer.totalSpend - o.totalAmount).toFixed(2))),
-              orderCount: Math.max(0, (customer.orderCount ?? 0) - 1),
-            });
-          }
-        }
-        await db.workerLogs.add({
-          workerId: user!.id!,
-          workerName: user!.fullName,
-          actionType: 'ORDER_CANCELLED',
-          description: `Refunded Order ${o.orderNumber} (${money(o.totalAmount)}) · reason: ${reason} · by ${user!.fullName}`,
-          amount: o.totalAmount,
-          timestamp: new Date().toISOString(),
-        });
+      const res = await partialRefund({
+        orderId: o.id,
+        reason,
+        items,
+        who: { id: user!.id!, name: user!.fullName },
       });
+      if (!res.ok) {
+        toast.error(res.error);
+      }
     } finally {
       setRefundBusy(false);
       setRefundModalOpen(false);
@@ -204,8 +149,12 @@ useEffect(() => {
                       >
                         <Printer size={14} />
                       </button>
-                      {user?.role === 'Manager' && o.status === 'Completed' && (
-                        <button onClick={() => refund(o)} title="Refund" className="rounded-full bg-red-50 px-3 text-[11px] font-bold text-red-500 transition hover:bg-red-100">
+                      {user?.role === 'Manager' && (o.status === 'Completed' || o.status === 'Partially refunded') && (
+                        <button
+                          onClick={() => refund(o)}
+                          title="Refund"
+                          className="rounded-full bg-red-50 px-3 text-[11px] font-bold text-red-500 transition hover:bg-red-100"
+                        >
                           Refund
                         </button>
                       )}

@@ -71,7 +71,7 @@ export async function setLineDiscount(lineId: number, pct: number): Promise<void
  */
 export async function checkout(input: CheckoutInput):
   Promise<{ ok: true; order: Order } | { ok: false; error: string }> {
-  const { worker, saleDiscountPct, taxPct, payments, customer } = input;
+  const { worker, saleDiscountPct, taxPct, payments, customer, exchangeOf } = input;
   const { id: workerId, name: workerName } = worker;
 
   const lines = await db.cart.toArray();
@@ -237,6 +237,7 @@ export async function checkout(input: CheckoutInput):
         paymentMethod,
         paymentBreakdown: breakdown,
         payments,
+        exchangeOf: exchangeOf || undefined,
         status: 'Completed',
         timestamp: now,
       };
