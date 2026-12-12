@@ -180,6 +180,18 @@ export interface Shift {
   status: 'Open' | 'Closed';
 }
 
+export interface Expense {
+  id?: number;
+  date: string;
+  amount: number;
+  category: 'Rent' | 'Transport' | 'Airtime and data' | 'Salaries' | 'Utilities' | 'Repairs' | 'Stock' | 'Other';
+  paidFrom: 'Till' | 'MoMo' | 'Bank' | 'Owner';
+  note?: string;
+  shiftId?: number;
+  userId: number;
+  userName: string;
+}
+
 export interface StockMovement {
   id?: number;
   productId: number;
