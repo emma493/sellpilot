@@ -1,5 +1,5 @@
 {
-  "name": "shop",
+  "name": "sellpilot",
   "main": "worker/index.ts",
   "compatibility_date": "2026-12-01",
   "assets": {
