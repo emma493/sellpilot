@@ -3,6 +3,8 @@ import { getCookie, setCookie } from 'hono/cookie';
 import { hmac, now, same, sha256, startSession, withDb, type App } from './auth';
 import { checkout } from './checkout';
 import { completeSetup, verifyCode } from './setup';
+import { shop } from './shop';
+import { online } from './online';
 import { UNITS, type UnitId } from '../shared/business';
 import { requireRole } from './auth';
 
@@ -16,6 +18,9 @@ app.use('*', async (c, next) => {
 });
 app.use('*', withDb);
 
+app.route('/shop', shop);     // website customers
+app.route('/online', online); // staff
+
 /* ---------- setup ---------- */
 
 app.get('/setup', async (c) => {
@@ -28,11 +33,11 @@ app.post('/setup', completeSetup);
 
 /* ---------- auth ---------- */
 
-app.get('/auth/me', requireRole('Manager', 'Worker'), async (c) => {
+app.get('/auth/me', requireRole('Manager', 'Worker', 'Delivery'), async (c) => {
   const user = c.get('user');
   const r = await c.get('db').execute({ sql: 'SELECT id, full_name, role, email FROM users WHERE id = ?', args: [user.id] });
   const row = r.rows[0];
-  return c.json({ id: Number(row.id), fullName: String(row.full_name), role: row.role as 'Manager' | 'Worker', email: String(row.email) });
+  return c.json({ id: Number(row.id), fullName: String(row.full_name), role: user.role, email: String(row.email) });
 });
 
 app.post('/auth/logout', async (c) => {
@@ -77,7 +82,7 @@ app.post('/auth/login', async (c) => {
   return c.json({ ok: true });
 });
 
-app.post('/auth/password', requireRole('Manager', 'Worker'), async (c) => {
+app.post('/auth/password', requireRole('Manager', 'Worker', 'Delivery'), async (c) => {
   const user = c.get('user');
   const b = await c.req.json<{ salt: string; clientHash: string }>();
   await c.get('db').execute({
@@ -621,7 +626,7 @@ app.get('/audit', requireRole('Manager'), async (c) => {
 
 app.get('/backup', requireRole('Manager'), async (c) => {
   const db = c.get('db');
-  const tables = ['users', 'products', 'categories', 'customers', 'orders', 'order_items', 'payments', 'refunds', 'refund_items', 'serials', 'stock_movements', 'held_carts', 'audit_logs', 'settings', 'counters', 'product_packs', 'debt_payments'];
+  const tables = ['users', 'products', 'categories', 'customers', 'orders', 'order_items', 'payments', 'refunds', 'refund_items', 'serials', 'stock_movements', 'held_carts', 'audit_logs', 'settings', 'counters', 'product_packs', 'debt_payments', 'shoppers', 'shopper_addresses', 'web_orders', 'web_order_items', 'web_payments', 'web_refunds', 'web_events'];
   const dump: Record<string, any[]> = {};
   for (const t of tables) {
     const r = await db.execute({ sql: `SELECT * FROM ${t}` });

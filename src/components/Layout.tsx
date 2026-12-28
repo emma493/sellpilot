@@ -11,11 +11,13 @@ import {
   Settings as SettingsIcon,
   ShoppingBag,
   ShoppingCart,
+  Truck,
   Users,
   Wallet,
 } from 'lucide-react';
 import { useQuery } from '../lib/useQuery';
 import { Brand } from './Brand';
+import { ManagerShell } from './SideMenu';
 import { useConfig } from '../store/ConfigContext';
 import { useAuth, type SessionUser } from '../store/AuthContext';
 import { cn } from '../lib/utils';
@@ -38,6 +40,7 @@ function navFor(user: SessionUser | null) {
       { to: '/dashboard', label: 'Dashboard', icon: LayoutGrid },
       { to: '/products', label: 'Products', icon: Package },
       { to: '/cart', label: 'Till', icon: ShoppingCart },
+      { to: '/online-orders', label: 'Online orders', icon: Truck },
       { to: '/orders', label: 'Purchases', icon: CreditCard },
       { to: '/customers', label: 'Customers', icon: Users },
       { to: '/debts', label: 'Debts', icon: Wallet },
@@ -46,6 +49,7 @@ function navFor(user: SessionUser | null) {
       { to: '/settings', label: 'Settings', icon: SettingsIcon },
     ];
   }
+  if (user?.role === 'Delivery') return [{ to: '/deliveries', label: 'My deliveries', icon: Truck }];
   return [
     { to: '/products', label: 'Products', icon: Package },
     { to: '/orders', label: 'My Orders', icon: ShoppingBag },
@@ -53,7 +57,7 @@ function navFor(user: SessionUser | null) {
   ];
 }
 
-function TopBar() {
+function TopBar({ side = false }: { side?: boolean }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const { has } = useConfig();
@@ -69,9 +73,11 @@ function TopBar() {
 
   return (
     <header className="flex h-[72px] shrink-0 items-center justify-between gap-4 border-b border-[#F3F4F6] bg-white px-6">
-      <button onClick={() => navigate(isManagement(user?.role) ? '/dashboard' : '/products')} className="flex items-center gap-2">
-<Brand />
-      </button>
+      {side ? <span /> : (
+        <button onClick={() => navigate('/staff')} className="flex items-center gap-2">
+          <Brand />
+        </button>
+      )}
 
       <nav className="hidden items-center gap-1 lg:flex">
         {items.map((item) => (
@@ -181,6 +187,8 @@ function TopBar() {
 }
 
 export function Shell() {
+  const { user } = useAuth();
+  if (isManagement(user?.role)) return <ManagerShell topBar={<TopBar side />}><Outlet /></ManagerShell>;
   return (
     <div className="flex h-full flex-col overflow-hidden">
       <TopBar />
@@ -223,7 +231,7 @@ export function Protected({ roles, children }: { roles?: Role[]; children?: Reac
   if (loading) return <div className="grid h-full place-items-center text-sm text-muted">Loading…</div>;
   if (!user) return <Navigate to="/login" replace />;
   if (roles && !roles.includes(user.role)) {
-    return <Navigate to={isManagement(user.role) ? '/dashboard' : '/products'} replace />;
+    return <Navigate to="/staff" replace />;
   }
   return <>{children ?? <Outlet />}</>;
 }

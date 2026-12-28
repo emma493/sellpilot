@@ -7,7 +7,7 @@ async function request(input: RequestInfo | URL, init?: RequestInit): Promise<Re
     headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
   });
   // /api/auth/* returning 401 just means "not signed in": no redirect, or we loop.
-  if (res.status === 401 && !String(input).startsWith('/api/auth/')) {
+  if (res.status === 401 && !/^\/api\/(auth|shop)\//.test(String(input))) {
     // Session expired — go to login.
     window.location.href = '/login';
   }

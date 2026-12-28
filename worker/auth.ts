@@ -3,7 +3,7 @@ import { getCookie, setCookie } from 'hono/cookie';
 import { createClient, type Client } from '@libsql/client/web';
 
 export type Env = { TURSO_DATABASE_URL: string; TURSO_AUTH_TOKEN: string; PEPPER: string; SETUP_TOKEN: string };
-export type User = { id: number; fullName: string; role: 'Manager' | 'Worker' };
+export type User = { id: number; fullName: string; role: 'Manager' | 'Worker' | 'Delivery' };
 export type App = { Bindings: Env; Variables: { db: Client; user: User } };
 
 const enc = new TextEncoder();
@@ -39,7 +39,7 @@ export const requireRole = (...roles: User['role'][]) => async (c: Context<App>,
   const token = getCookie(c, 'sp');
   if (!token) return c.json({ error: 'Sign in required' }, 401);
   const r = await c.get('db').execute({
-    sql: `SELECT u.id, u.full_name, u.role FROM sessions s JOIN users u ON u.id = s.user_id
+    sql: `SELECT u.id, u.full_name, CASE WHEN u.is_delivery = 1 THEN 'Delivery' ELSE u.role END AS role FROM sessions s JOIN users u ON u.id = s.user_id
           WHERE s.token_hash = ? AND s.expires_at > ? AND u.is_active = 1`,
     args: [await sha256(token), now()],
   });

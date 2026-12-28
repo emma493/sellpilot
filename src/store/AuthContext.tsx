@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { clientHash } from '../lib/password';
 import { getJSON, postJSON } from '../lib/api';
 
-export type SessionUser = { id: number; fullName: string; role: 'Manager' | 'Worker'; email: string };
+export type SessionUser = { id: number; fullName: string; role: 'Manager' | 'Worker' | 'Delivery'; email: string };
 
 interface AuthState {
   user: SessionUser | null;

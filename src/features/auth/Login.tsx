@@ -7,7 +7,7 @@ import { useAuth } from '../../store/AuthContext';
 export default function Login() {
   const { user, login } = useAuth();
   const navigate = useNavigate();
-  if (user) return <Navigate to="/" replace />; // already signed in
+  if (user) return <Navigate to="/staff" replace />; // already signed in
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -19,7 +19,7 @@ export default function Login() {
     setError(null);
     const res = await login(email, password);
     setBusy(false);
-    if (res.ok) navigate('/', { replace: true });
+    if (res.ok) navigate('/staff', { replace: true });
     else setError(res.error ?? 'Sign in failed.');
   }
 
