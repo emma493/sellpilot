@@ -1,25 +1,44 @@
 import { useMemo } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Trophy } from 'lucide-react';
-import { db } from '../../lib/db';
+import { useQuery } from '../../lib/useQuery';
 import { money } from '../../lib/utils';
 
 const BRAND_COLORS = ['#FF5C00', '#111827', '#7C3AED', '#0EA5E9', '#10B981', '#F43F5E'];
 
+interface AnalyticsOrder {
+  id: number;
+  workerId: number;
+  workerName: string;
+  total: number;
+  status: string;
+  items: Array<{ productName: string; quantity: number; lineTotal: number }>;
+}
+
+interface AnalyticsProduct {
+  id: number;
+  name: string;
+  brand: string;
+  price: number;
+  originalPrice: number;
+}
+
 export default function Analytics() {
-  const orders = useLiveQuery(() => db.orders.toArray(), []);
-  const products = useLiveQuery(() => db.products.toArray(), []);
+  const { data: orders } = useQuery<AnalyticsOrder[]>('/api/orders', [], 30000);
+  const { data: products } = useQuery<AnalyticsProduct[]>('/api/products', [], 30000);
+
+  const list = orders ?? [];
+  const prodList = products ?? [];
 
   const brandStats = useMemo(() => {
     const rev = new Map<string, { revenue: number; qty: number }>();
-    const nameToBrand = new Map((products ?? []).map((p) => [p.name, p.brand]));
-    for (const o of orders ?? []) {
+    const nameToBrand = new Map(prodList.map((p) => [p.name, p.brand]));
+    for (const o of list) {
       if (o.status === 'Refunded') continue;
       for (const i of o.items) {
         const brand = nameToBrand.get(i.productName) ?? 'Other';
         const cur = rev.get(brand) ?? { revenue: 0, qty: 0 };
-        cur.revenue += i.subtotal;
+        cur.revenue += i.lineTotal;
         cur.qty += i.quantity;
         rev.set(brand, cur);
       }
@@ -27,30 +46,30 @@ export default function Analytics() {
     return [...rev.entries()]
       .map(([brand, v]) => ({ brand, ...v }))
       .sort((a, b) => b.revenue - a.revenue);
-  }, [orders, products]);
+  }, [list, prodList]);
 
   const leaderboard = useMemo(() => {
     const map = new Map<number, { name: string; revenue: number; phones: number; orders: number }>();
-    for (const o of orders ?? []) {
+    for (const o of list) {
       if (o.status === 'Refunded') continue;
       const cur = map.get(o.workerId) ?? { name: o.workerName, revenue: 0, phones: 0, orders: 0 };
-      cur.revenue += o.totalAmount;
+      cur.revenue += o.total;
       cur.orders += 1;
       cur.phones += o.items.reduce((s, i) => s + i.quantity, 0);
       map.set(o.workerId, cur);
     }
     return [...map.values()].sort((a, b) => b.revenue - a.revenue);
-  }, [orders]);
+  }, [list]);
 
   const marginRows = useMemo(() => {
-    return (products ?? []).map((p) => ({
+    return prodList.map((p) => ({
       name: p.name,
       price: p.price,
       original: p.originalPrice,
       margin: p.originalPrice - p.price,
       marginPct: Math.round(((p.originalPrice - p.price) / Math.max(1, p.originalPrice)) * 100),
     }));
-  }, [products]);
+  }, [prodList]);
 
   return (
     <div className="mx-auto max-w-6xl">

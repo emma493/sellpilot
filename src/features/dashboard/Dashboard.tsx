@@ -1,51 +1,79 @@
 import { useMemo } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { Package, Receipt, Users, Wallet } from 'lucide-react';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { db } from '../../lib/db';
+import { useQuery } from '../../lib/useQuery';
 import { money } from '../../lib/utils';
 import { MetricCard } from '../../components/ui';
 
-export default function Dashboard() {
-  const orders = useLiveQuery(() => db.orders.toArray(), []);
-  const products = useLiveQuery(() => db.products.toArray(), []);
-  const users = useLiveQuery(() => db.users.toArray(), []);
-  const logs = useLiveQuery(() => db.workerLogs.orderBy('timestamp').reverse().limit(8).toArray(), []);
+interface DashboardOrder {
+  id: number;
+  orderNumber: string;
+  total: number;
+  status: string;
+  createdAt: string;
+  workerName: string;
+  items: Array<{ productName: string; quantity: number; lineTotal: number }>;
+}
 
+interface DashboardProduct {
+  id: number;
+  name: string;
+  stock: number;
+}
+
+interface DashboardUser {
+  id: number;
+  role: string;
+  isActive: boolean;
+}
+
+interface DashboardLog {
+  id: number;
+  userName: string;
+  description: string;
+  createdAt: string;
+}
+
+export default function Dashboard() {
+  const { data: orders } = useQuery<DashboardOrder[]>('/api/orders', [], 30000);
+  const { data: products } = useQuery<DashboardProduct[]>('/api/products', [], 30000);
+  const { data: users } = useQuery<DashboardUser[]>('/api/users', [], 30000);
+  const { data: logs } = useQuery<DashboardLog[]>('/api/audit', [], 30000);
+
+  const list = orders ?? [];
   const stats = useMemo(() => {
-    const list = orders ?? [];
-    const revenue = list.filter((o) => o.status !== 'Refunded').reduce((s, o) => s + o.totalAmount, 0);
+    const revenue = list.filter((o) => o.status !== 'Refunded').reduce((s, o) => s + o.total, 0);
     return {
       revenue,
       orderCount: list.length,
       stock: (products ?? []).reduce((s, p) => s + (p.stock ?? 0), 0),
       workers: (users ?? []).filter((u) => u.role === 'Worker' && u.isActive).length,
     };
-  }, [orders, products, users]);
+  }, [list, products, users]);
 
   const trend = useMemo(() => {
     const buckets = new Map<string, number>();
-    for (const o of orders ?? []) {
+    for (const o of list) {
       if (o.status === 'Refunded') continue;
-      const day = new Date(o.timestamp).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-      buckets.set(day, (buckets.get(day) ?? 0) + o.totalAmount);
+      const day = new Date(o.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+      buckets.set(day, (buckets.get(day) ?? 0) + o.total);
     }
     return [...buckets.entries()].slice(-14).map(([day, revenue]) => ({ day, revenue }));
-  }, [orders]);
+  }, [list]);
 
   const topModels = useMemo(() => {
     const qty = new Map<string, { qty: number; revenue: number }>();
-    for (const o of orders ?? []) {
+    for (const o of list) {
       if (o.status === 'Refunded') continue;
       for (const i of o.items) {
         const cur = qty.get(i.productName) ?? { qty: 0, revenue: 0 };
         cur.qty += i.quantity;
-        cur.revenue += i.subtotal;
+        cur.revenue += i.lineTotal;
         qty.set(i.productName, cur);
       }
     }
     return [...qty.entries()].sort((a, b) => b[1].qty - a[1].qty).slice(0, 5);
-  }, [orders]);
+  }, [list]);
 
   const lowStock = useMemo(() => (products ?? []).filter((p) => (p.stock ?? 0) <= 5).slice(0, 5), [products]);
 
@@ -120,8 +148,8 @@ export default function Dashboard() {
           {(logs ?? []).length === 0 && <p className="text-[13px] text-faint">Worker sign-ins and sales will stream here.</p>}
           {(logs ?? []).map((l) => (
             <div key={l.id} className="flex items-center justify-between gap-3 rounded-2xl bg-[#F9FAFB] px-4 py-2.5 text-[13px]">
-              <span className="text-ink"><span className="font-bold">{l.workerName}</span> <span className="text-muted">{l.description}</span></span>
-              <span className="shrink-0 text-[11px] text-faint">{new Date(l.timestamp).toLocaleString()}</span>
+              <span className="text-ink"><span className="font-bold">{l.userName}</span> <span className="text-muted">{l.description}</span></span>
+              <span className="shrink-0 text-[11px] text-faint">{new Date(l.createdAt).toLocaleString()}</span>
             </div>
           ))}
         </div>

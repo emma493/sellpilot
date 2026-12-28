@@ -1,18 +1,68 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { Eye, Printer } from 'lucide-react';
-import { db, type LastReceipt, type Order, type OrderStatus } from '../../lib/db';
 import { money } from '../../lib/utils';
 import { toast } from 'sonner';
 import { CategoryPill, EmptyState, RefundModal, SearchInput, StatusBadge } from '../../components/ui';
 import { useAuth } from '../../store/AuthContext';
+import { isManagement } from '../../lib/permissions';
 import ReceiptModal from '../pos/ReceiptModal';
-import { partialRefund } from '../../lib/refundOps';
+import { useQuery, useMutation } from '../../lib/useQuery';
 
-const TABS = ['All Orders', 'Completed', 'Partially refunded', 'Refunded'] as const;
+interface Order {
+  id: number;
+  orderNumber: string;
+  workerId: number;
+  workerName: string;
+  customerId: number | null;
+  customerName: string | null;
+  customerPhone: string | null;
+  items: Array<{
+    productId: number;
+    productName: string;
+    specs: string;
+    color: string;
+    quantity: number;
+    unitPrice: number;
+    unitCost: number | null;
+    discountPct: number;
+    lineTotal: number;
+    imeis: string[];
+    refundedQty: number;
+  }>;
+  subtotal: number;
+  discount: number;
+  tax: number;
+  total: number;
+  tendered: number;
+  changeDue: number;
+  status: string;
+  createdAt: string;
+}
+
+interface Receipt {
+  orderNumber: string;
+  lines: Array<{
+    productId: number;
+    productName: string;
+    quantity: number;
+    unitPrice: number;
+    discountPct: number;
+    subtotal: number;
+    imeis?: string[];
+  }>;
+  sub: number;
+  disc: number;
+  tax: number;
+  total: number;
+  tendered: number;
+  change: number;
+  pay: string;
+  cashier: string;
+  ts: string;
+}
 
 /** Convert a saved Order into a LastReceipt for printing. */
-export function orderToReceipt(o: Order): LastReceipt {
+export function orderToReceipt(o: Order): Receipt {
   return {
     orderNumber: o.orderNumber,
     lines: o.items.map((i) => ({
@@ -20,46 +70,47 @@ export function orderToReceipt(o: Order): LastReceipt {
       productName: i.productName,
       quantity: i.quantity,
       unitPrice: i.unitPrice,
-      discountPct: 0,
-      subtotal: i.subtotal,
+      discountPct: i.discountPct,
+      subtotal: i.lineTotal,
       imeis: i.imeis,
     })),
     sub: o.subtotal,
     disc: o.discount,
-    tax: Number((o.totalAmount - o.subtotal + o.discount).toFixed(2)),
-    total: o.totalAmount,
-    tendered: o.totalAmount,
-    change: 0,
-    pay: o.paymentMethod,
+    tax: o.tax,
+    total: o.total,
+    tendered: o.tendered,
+    change: o.changeDue,
+    pay: 'Cash',
     cashier: o.workerName,
-    ts: o.timestamp,
-    payments: o.payments,
+    ts: o.createdAt,
   };
 }
 
 export default function Orders() {
   const { user } = useAuth();
-  const [tab, setTab] = useState<(typeof TABS)[number]>('All Orders');
+  const [tab, setTab] = useState<('All Orders' | 'Completed' | 'Partially refunded' | 'Refunded')>('All Orders');
   const [query, setQuery] = useState('');
   const [view, setView] = useState<Order | null>(null);
-  const [printReceipt, setPrintReceipt] = useState<LastReceipt | null>(null);
+  const [printReceipt, setPrintReceipt] = useState<Receipt | null>(null);
   const [refundModalOpen, setRefundModalOpen] = useState(false);
   const [refundTarget, setRefundTarget] = useState<Order | null>(null);
   const [refundBusy, setRefundBusy] = useState(false);
 
-  const all = useLiveQuery(() => db.orders.orderBy('timestamp').reverse().toArray(), []);
+  const { data: all } = useQuery<Order[]>('/api/orders', [], 30000);
+  const list = all ?? [];
   const scoped = useMemo(() => {
-    let list = all ?? [];
+    let filtered = list;
     // Workers only see their own orders; managers see everything.
-    if (user?.role === 'Worker') list = list.filter((o) => o.workerId === user.id);
-    if (tab !== 'All Orders') list = list.filter((o) => o.status === (tab as OrderStatus));
+    if (user?.role === 'Worker') filtered = filtered.filter((o) => o.workerId === user.id);
+    if (tab !== 'All Orders') filtered = filtered.filter((o) => o.status === tab);
     const q = query.trim().toLowerCase();
-    if (q) list = list.filter((o) => `${o.orderNumber} ${o.workerName}`.toLowerCase().includes(q));
-    return list;
-  }, [all, tab, query, user]);
+    if (q) filtered = filtered.filter((o) => `${o.orderNumber} ${o.workerName}`.toLowerCase().includes(q));
+    return filtered;
+  }, [list, tab, query, user]);
+
+  const { run: refundRun } = useMutation();
 
   async function refund(o: Order) {
-    if (o.id == null) return;
     setRefundTarget(o);
     setRefundModalOpen(true);
   }
@@ -72,14 +123,12 @@ export default function Orders() {
     if (!o || o.id == null) return;
     setRefundBusy(true);
     try {
-      const res = await partialRefund({
-        orderId: o.id,
-        reason,
-        items,
-        who: { id: user!.id!, name: user!.fullName },
+      const res = await refundRun(`/api/orders/${o.id}/refund`, {
+        items: items.map((i) => ({ orderItemId: i.productId, quantity: i.quantity, reason })),
+        restock: true,
       });
-      if (!res.ok) {
-        toast.error(res.error);
+      if (!res) {
+        toast.error('Refund failed');
       }
     } finally {
       setRefundBusy(false);
@@ -88,23 +137,22 @@ export default function Orders() {
     }
   }
 
-// Auto-print when a receipt is queued for printing (after it renders).
-useEffect(() => {
-  if (printReceipt) {
-    const t = setTimeout(() => window.print(), 50);
-    return () => clearTimeout(t);
-  }
-}, [printReceipt]);
+  useEffect(() => {
+    if (printReceipt) {
+      const t = setTimeout(() => window.print(), 50);
+      return () => clearTimeout(t);
+    }
+  }, [printReceipt]);
 
   return (
     <div className="mx-auto max-w-6xl">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-[22px] font-bold tracking-tight text-ink">{user?.role === 'Manager' ? 'Purchases' : 'My Orders'}</h1>
+        <h1 className="text-[22px] font-bold tracking-tight text-ink">{isManagement(user?.role) ? 'Purchases' : 'My Orders'}</h1>
         <SearchInput value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search…" className="w-44 md:w-56" />
       </div>
 
       <div className="mt-4 flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
-        {TABS.map((t) => (
+        {(['All Orders', 'Completed', 'Partially refunded', 'Refunded'] as const).map((t) => (
           <CategoryPill key={t} active={tab === t} onClick={() => setTab(t)}>
             {t}
           </CategoryPill>
@@ -125,7 +173,7 @@ useEffect(() => {
               {scoped.map((o) => (
                 <tr key={o.id} className="border-b border-[#F9FAFB] transition last:border-0 hover:bg-[#FDFDFD]">
                   <td className="px-5 py-3.5 font-bold text-ink">{o.orderNumber}</td>
-                  <td className="px-5 py-3.5 text-muted">{new Date(o.timestamp).toLocaleString()}</td>
+                  <td className="px-5 py-3.5 text-muted">{new Date(o.createdAt).toLocaleString()}</td>
                   <td className="px-5 py-3.5">
                     <span className="rounded-full bg-[#F3F4F6] px-2.5 py-1 text-[11px] font-bold text-ink">{o.workerName}</span>
                   </td>
@@ -135,8 +183,8 @@ useEffect(() => {
                   <td className="max-w-[220px] truncate px-5 py-3.5 text-muted">
                     {o.items.map((i) => `${i.productName} ×${i.quantity}`).join(', ')}
                   </td>
-                  <td className="px-5 py-3.5 font-bold text-ink">{money(o.totalAmount)}</td>
-                  <td className="px-5 py-3.5"><StatusBadge status={o.status} /></td>
+                  <td className="px-5 py-3.5 font-bold text-ink">{money(o.total)}</td>
+                  <td className="px-5 py-3.5"><StatusBadge status={o.status as 'Completed' | 'Partially refunded' | 'Refunded'} /></td>
                   <td className="px-5 py-3.5">
                     <div className="flex gap-1.5">
                       <button onClick={() => setView(o)} title="View receipt" className="grid h-8 w-8 place-items-center rounded-full bg-[#F3F4F6] text-muted transition hover:bg-brand-50 hover:text-brand-600">
@@ -149,7 +197,7 @@ useEffect(() => {
                       >
                         <Printer size={14} />
                       </button>
-                      {user?.role === 'Manager' && (o.status === 'Completed' || o.status === 'Partially refunded') && (
+                      {isManagement(user?.role) && (o.status === 'Completed' || o.status === 'Partially refunded') && (
                         <button
                           onClick={() => refund(o)}
                           title="Refund"
@@ -179,19 +227,15 @@ useEffect(() => {
               <h3 className="text-[18px] font-bold text-ink">Receipt {view.orderNumber}</h3>
               <StatusBadge status={view.status} />
             </div>
-            <p className="mt-1 text-xs text-muted">{new Date(view.timestamp).toLocaleString()} · {view.workerName}{view.customerName ? ' · ' + view.customerName : ''} · {view.paymentMethod}</p>
+            <p className="mt-1 text-xs text-muted">{new Date(view.createdAt).toLocaleString()} · {view.workerName}{view.customerName ? ' · ' + view.customerName : ''}</p>
             <div className="mt-4 space-y-2 border-t border-[#F3F4F6] pt-4 text-[13px]">
               {view.items.map((i, idx) => (
                 <div key={idx} className="flex justify-between">
                   <span className="text-ink">{i.productName} <span className="text-faint">×{i.quantity}</span></span>
-                  <span className="font-bold">{money(i.subtotal)}</span>
+                  <span className="font-bold">{money(i.lineTotal)}</span>
                 </div>
               ))}
               <div className="flex justify-between pt-2 text-muted"><span>Subtotal</span><span>{money(view.subtotal)}</span></div>
-              <div className="flex justify-between text-muted"><span>Discount</span><span className="text-brand-600">-{money(view.discount)}</span></div>
-              <div className="flex justify-between border-t border-[#F3F4F6] pt-2 text-[15px] font-extrabold text-ink">
-                <span>Total</span><span>{money(view.totalAmount)}</span>
-              </div>
             </div>
             <button onClick={() => setView(null)} className="mt-5 h-11 w-full rounded-full bg-ink text-sm font-bold text-white">Close</button>
           </div>
@@ -202,7 +246,7 @@ useEffect(() => {
 
       {refundModalOpen && refundTarget && (
         <RefundModal
-          order={refundTarget}
+          order={refundTarget as any}
           onConfirm={handleRefundConfirm}
           onClose={() => {
             setRefundModalOpen(false);

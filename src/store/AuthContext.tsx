@@ -1,9 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { db, type User } from '../lib/db';
-import { verifyPassword } from '../lib/crypto';
-import { todayISO } from '../lib/utils';
+import { clientHash } from '../lib/password';
+import { getJSON, postJSON } from '../lib/api';
 
-export type SessionUser = Omit<User, 'passwordHash' | 'salt'>;
+export type SessionUser = { id: number; fullName: string; role: 'Manager' | 'Worker'; email: string };
 
 interface AuthState {
   user: SessionUser | null;
@@ -14,12 +13,6 @@ interface AuthState {
 }
 
 const AuthContext = createContext<AuthState | null>(null);
-const SESSION_KEY = 'sellpilot.session';
-
-function stripSecrets(u: User): SessionUser {
-  const { passwordHash: _ph, salt: _s, ...rest } = u;
-  return rest;
-}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<SessionUser | null>(null);
@@ -27,18 +20,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(async () => {
     try {
-      const raw = localStorage.getItem(SESSION_KEY);
-      if (!raw) {
-        setUser(null);
-        return;
-      }
-      const { userId } = JSON.parse(raw) as { userId: number };
-      const u = await db.users.get(userId);
-      if (u && u.isActive) setUser(stripSecrets(u));
-      else {
-        localStorage.removeItem(SESSION_KEY);
-        setUser(null);
-      }
+      const u = await getJSON('/api/auth/me') as SessionUser;
+      setUser(u);
     } catch {
       setUser(null);
     }
@@ -49,26 +32,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refresh]);
 
   const login = useCallback(async (email: string, password: string) => {
-    const u = await db.users.where('email').equals(email.trim().toLowerCase()).first();
-    if (!u) return { ok: false as const, error: 'Account not found.' };
-    if (!u.isActive) return { ok: false as const, error: 'Account is deactivated. Contact your manager.' };
-    const valid = await verifyPassword(password, u.salt, u.passwordHash);
-    if (!valid) return { ok: false as const, error: 'Incorrect password.' };
-    await db.users.update(u.id!, { lastLogin: todayISO() });
-    await db.workerLogs.add({
-      workerId: u.id!,
-      workerName: u.fullName,
-      actionType: 'LOGIN',
-      description: `${u.fullName} signed in`,
-      timestamp: todayISO(),
-    });
-    localStorage.setItem(SESSION_KEY, JSON.stringify({ userId: u.id }));
-    setUser(stripSecrets(u));
-    return { ok: true as const };
+    try {
+      const emailLower = email.trim().toLowerCase();
+      const saltRes = await postJSON('/api/auth/salt', { email: emailLower }) as { salt: string };
+      const salt = saltRes.salt;
+      const hashed = await clientHash(password, salt);
+      await postJSON('/api/auth/login', { email: emailLower, clientHash: hashed });
+      const u = await getJSON('/api/auth/me') as SessionUser;
+      setUser(u);
+      return { ok: true as const };
+    } catch (e: any) {
+      return { ok: false as const, error: e?.message ?? 'Sign in failed.' };
+    }
   }, []);
 
-  const logout = useCallback(() => {
-    localStorage.removeItem(SESSION_KEY);
+  const logout = useCallback(async () => {
+    try { await postJSON('/api/auth/logout', {}); } catch { /* ignore */ }
     setUser(null);
   }, []);
 

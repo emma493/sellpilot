@@ -1,11 +1,13 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Lock, Smartphone, User } from 'lucide-react';
+import { Navigate, useNavigate } from 'react-router-dom';
+import { Lock, CheckCircle2, User } from 'lucide-react';
+import { Brand } from '../../components/Brand';
 import { useAuth } from '../../store/AuthContext';
 
 export default function Login() {
-  const { login } = useAuth();
+  const { user, login } = useAuth();
   const navigate = useNavigate();
+  if (user) return <Navigate to="/" replace />; // already signed in
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -29,24 +31,22 @@ export default function Login() {
           <div className="absolute -right-16 -top-16 h-64 w-64 rounded-full bg-brand-600/30 blur-3xl" />
           <div className="absolute -bottom-20 -left-10 h-64 w-64 rounded-full bg-brand-600/20 blur-3xl" />
           <div className="relative flex items-center gap-2">
-            <span className="grid h-8 w-8 place-items-center rounded-full bg-gradient-to-br from-[#FF7A00] to-[#FF4D00] text-sm font-black">S</span>
-            <span className="text-xl font-extrabold">SellPilot</span>
+            <Brand light />
           </div>
           <div className="relative">
-            <h1 className="text-[28px] font-bold leading-tight tracking-tight">Phones shop, on autopilot.</h1>
-            <p className="mt-2 text-sm text-white/70">Offline-first POS, inventory and worker tracking in one rounded workspace.</p>
+            <h1 className="text-[28px] font-bold leading-tight tracking-tight">Welcome back.</h1>
+            <p className="mt-2 text-sm text-white/70">Sales, stock and staff in one place.</p>
             <ul className="mt-6 space-y-3 text-sm">
-              {['Instant checkout with promos', 'Real-time stock updates', 'Per-worker sales audit trail'].map((t) => (
+              {['Instant checkout with promos', 'Stock that updates as you sell', 'See what each worker sold'].map((t) => (
                 <li key={t} className="flex items-center gap-2.5 text-white/85">
                   <span className="grid h-7 w-7 place-items-center rounded-full bg-white/10">
-                    <Smartphone size={14} className="text-brand-200" />
+                    <CheckCircle2 size={14} className="text-brand-200" />
                   </span>
                   {t}
                 </li>
               ))}
             </ul>
           </div>
-          <p className="relative text-xs text-white/50">100% offline · IndexedDB powered</p>
         </div>
 
         {/* Form panel */}

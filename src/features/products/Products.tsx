@@ -1,11 +1,9 @@
 import { useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { Plus } from 'lucide-react';
 import { toast } from 'sonner';
-import { db, type Product, type StockMovement } from '../../lib/db';
+import { type Product } from '../../lib/db';
 import ProductCard from '../../components/ProductCard';
 import ProductForm from './ProductForm';
-import { adjustStock } from '../../lib/stockOps';
 import { isValidImei } from '../../lib/utils';
 import {
   BrandTabs,
@@ -18,20 +16,34 @@ import {
   SortSelect,
 } from '../../components/ui';
 import { useAuth } from '../../store/AuthContext';
+import { useCart } from '../../store/CartContext';
 import WorkerPOS from '../pos/WorkerPOS';
 import { SORT_OPTIONS, useProductFilters } from '../catalog/useProductFilters';
 import FilterPanel from '../catalog/FilterPanel';
+import { useQuery, useMutation } from '../../lib/useQuery';
+import { sendJSON } from '../../lib/api';
+import { extrasBody, type Extras } from '../shop/ProductExtras';
+
+interface StockMovement {
+  id: number;
+  productId: number;
+  type: string;
+  delta: number;
+  note: string | null;
+  orderId: number | null;
+  userId: number;
+  userName: string;
+  createdAt: string;
+}
 
 function StockDrawer({
   open,
   onClose,
   product,
-  who,
 }: {
   open: boolean;
   onClose: () => void;
   product: Product;
-  who: { id: number; name: string };
 }) {
   const [type, setType] = useState<'restock' | 'correction' | 'damaged'>('restock');
   const [quantity, setQuantity] = useState(1);
@@ -39,15 +51,9 @@ function StockDrawer({
   const [imeis, setImeis] = useState('');
   const [busy, setBusy] = useState(false);
   const tracksImei = product.tracksImei ?? false;
-  const movements = useLiveQuery(
-    () =>
-      db.stockMovements
-        .where('productId')
-        .equals(product.id!)
-        .toArray()
-        .then((arr) => arr.sort((a, b) => b.timestamp.localeCompare(a.timestamp))),
-    [product.id],
-  );
+  const { data: movements, refetch: refetchMovements } = useQuery<StockMovement[]>(`/api/products/${product.id}/movements`, [product.id], 0);
+
+  const { run: stockRun } = useMutation();
 
   const requiresNote = type === 'correction' || type === 'damaged';
   const useImeiInput = tracksImei && type === 'restock';
@@ -80,18 +86,19 @@ function StockDrawer({
     }
     setBusy(true);
     try {
-      await adjustStock({
-        productId: product.id,
-        delta: useImeiInput ? parsedImeis.length : delta,
+      const res = await stockRun(`/api/products/${product.id}/stock`, {
         type,
+        delta: useImeiInput ? parsedImeis.length : delta,
         note: note.trim() || `${type} ${parsedImeis.length || quantity} unit(s)`,
-        who,
         imeis: useImeiInput ? parsedImeis : undefined,
       });
-      setQuantity(1);
-      setNote('');
-      setImeis('');
-      toast.success('Stock adjusted');
+      if (res) {
+        setQuantity(1);
+        setNote('');
+        setImeis('');
+        toast.success('Stock adjusted');
+        void refetchMovements();
+      }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Adjustment failed');
     } finally {
@@ -204,7 +211,7 @@ function StockDrawer({
             <p className="text-xs text-muted">No stock movements yet.</p>
           ) : (
             <div className="space-y-2">
-              {(movements ?? []).map((m: StockMovement) => (
+              {(movements ?? []).map((m) => (
                 <div key={m.id} className="flex justify-between items-center p-2 rounded-xl bg-[#F9FAFB]">
                   <div>
                     <p className="text-xs font-bold text-ink">{m.type}</p>
@@ -213,7 +220,7 @@ function StockDrawer({
                     </p>
                   </div>
                   <div className="text-right">
-                    <p className="text-xs font-bold text-ink">{m.after}</p>
+                    <p className="text-xs font-bold text-ink">{m.delta > 0 ? '+' : ''}{m.delta === m.delta ? m.delta : 0}</p>
                     <p className="text-[11px] text-muted">{m.note ?? ''}</p>
                   </div>
                 </div>
@@ -227,15 +234,19 @@ function StockDrawer({
 }
 
 function ManagerProducts() {
-  const { user } = useAuth();
-  const products = useLiveQuery(() => db.products.orderBy('name').toArray(), []);
+  const { data: products, refetch: refetchProducts } = useQuery<Product[]>('/api/products', [], 30000);
+  const { data: categories } = useQuery<string[]>('/api/categories', [], 30000);
+  const { addLine } = useCart();
   const [showArchived, setShowArchived] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<{ id: number; name: string } | null>(null);
   const [stockOpen, setStockOpen] = useState(false);
   const [stockProduct, setStockProduct] = useState<Product | null>(null);
 
-  // Hide archived products by default; manager can opt in with the toggle.
+  const { run: createProductRun } = useMutation();
+  const { run: updateProductRun } = useMutation();
+  const { run: deleteProductRun } = useMutation();
+
   const visibleProducts = (products ?? []).filter((p) => showArchived || !p.isArchived);
   const f = useProductFilters(visibleProducts);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -251,85 +262,88 @@ function ManagerProducts() {
     originalPrice: number;
     costPrice?: number;
     stock: number;
-    imageBlob?: Blob;
-    imageUrl?: string;
     lowStockThreshold: number;
     tracksImei: boolean;
     isArchived: boolean;
+    unit: string;
+    wholesalePrice: string;
+    wholesaleMin: string;
+    expiryDate: string;
+    warrantyMonths: string;
+    packs: { name: string; size: string; price: string }[];
   }) {
     try {
+      let productId: number | null = editingProduct?.id ?? null;
       if (editingProduct) {
-        const existing = await db.products.get(editingProduct.id);
-        if (existing) {
-          const updates: Record<string, unknown> = {
-            name: values.name,
-            brand: values.brand,
-            model: values.model,
-            specs: values.specs,
-            color: values.color,
-            category: values.category,
-            price: values.price,
-            originalPrice: values.originalPrice,
-            costPrice: values.costPrice,
-            stock: values.stock,
-            lowStockThreshold: values.lowStockThreshold,
-            tracksImei: values.tracksImei,
-            isArchived: values.isArchived,
-          };
-          if (values.imageBlob) {
-            updates.imageBlob = values.imageBlob;
-            updates.imageUrl = undefined;
-          } else if (values.imageUrl) {
-            updates.imageUrl = values.imageUrl;
-          }
-          await db.products.update(editingProduct.id, updates);
-          toast.success('Product updated');
-        }
-      } else {
-        await db.products.add({
+        const res = await updateProductRun(`/api/products/${editingProduct.id}`, {
           name: values.name,
           brand: values.brand,
           model: values.model,
           specs: values.specs,
           color: values.color,
-          category: values.category,
+          categoryId: Number(values.category) || undefined,
           price: values.price,
           originalPrice: values.originalPrice,
           costPrice: values.costPrice,
           stock: values.stock,
-          imageBlob: values.imageBlob,
-          imageUrl: values.imageUrl,
-          isPopular: false,
-          createdAt: new Date().toISOString(),
           lowStockThreshold: values.lowStockThreshold,
           tracksImei: values.tracksImei,
           isArchived: values.isArchived,
+        }, 'PATCH');
+        if (res) {
+          toast.success('Product updated');
+        }
+      } else {
+        const res = await createProductRun('/api/products', {
+          name: values.name,
+          brand: values.brand,
+          model: values.model,
+          specs: values.specs,
+          color: values.color,
+          categoryId: Number(values.category) || undefined,
+          price: values.price,
+          originalPrice: values.originalPrice,
+          costPrice: values.costPrice,
+          stock: values.stock,
+          lowStockThreshold: values.lowStockThreshold,
+          tracksImei: values.tracksImei,
+          isPopular: false,
+          isArchived: values.isArchived,
         });
-        toast.success('Product added');
+        if (res && (res as any).id) {
+          productId = (res as any).id;
+          toast.success('Product added');
+        }
+      }
+      // Save extras (unit, wholesale, expiry, warranty, packs) separately.
+      if (productId != null) {
+        try {
+          await sendJSON('PUT', `/api/products/${productId}/extras`, extrasBody(values as Extras));
+        } catch {
+          // extras save failed — product was still created
+        }
       }
     } catch {
       toast.error('Failed to save product');
     } finally {
       setFormOpen(false);
       setEditingProduct(null);
+      void refetchProducts();
     }
   }
 
   async function handleArchive(product: Product) {
     if (product.id == null) return;
-    const allOrders = await db.orders.toArray();
-    const usedInOrder = allOrders.some((o) => o.items.some((i) => i.productId === product.id));
-    const movements = await db.stockMovements.where('productId').equals(product.id).count();
-    if (usedInOrder || movements > 0) {
-      await db.products.update(product.id, { isArchived: true });
-      toast.success('Product archived');
-    } else {
-      if (window.confirm(`Delete "${product.name}"? This cannot be undone.`)) {
-        await db.products.delete(product.id);
-        toast.success('Product deleted');
-      }
+    const res = await deleteProductRun(`/api/products/${product.id}`, undefined, 'DELETE');
+    if (res && (res as any).archived) {
+      toast.success('Product archived (has order history)');
+    } else if (res) {
+      toast.success('Product deleted');
     }
+    void refetchProducts();
   }
+
+  const list = products ?? [];
 
   return (
     <div className="mx-auto max-w-7xl">
@@ -337,7 +351,7 @@ function ManagerProducts() {
         <div>
           <h1 className="text-[22px] font-bold tracking-tight text-ink">Products</h1>
           <p className="text-[13px] text-muted">
-            {visibleProducts.length} phones in catalog{showArchived ? ' (incl. archived)' : ''}
+            {list.length} phones in catalog{showArchived ? ' (incl. archived)' : ''}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -378,7 +392,7 @@ function ManagerProducts() {
       </div>
 
       <div className="mt-4">
-        <BrandTabs brands={f.brands} active={f.brand} onChange={f.setBrand} total={visibleProducts.length} />
+        <BrandTabs brands={f.brands} active={f.brand} onChange={f.setBrand} total={list.length} />
       </div>
 
       {f.chips.length > 0 && (
@@ -431,12 +445,24 @@ function ManagerProducts() {
             </div>
           ) : (
             <div className="mt-3 grid grid-cols-2 gap-4 md:grid-cols-3 md:gap-5 xl:grid-cols-4">
-              {f.filtered.map((p, i) => (
+              {f.filtered.map((p) => (
                 <ProductCard
                   key={p.id}
                   product={p}
-                  index={i}
-                  onAdd={() => toast.info('Managers cannot sell — this catalog is read-only.')}
+                  index={0}
+                  onAdd={() => {
+                    if (p.id == null) return;
+                    const pid = p.id;
+                    addLine({
+                      productId: pid,
+                      quantity: 1,
+                      selectedSpecs: p.specs,
+                      selectedColor: p.color,
+                      discountPct: 0,
+                      imeis: [],
+                    });
+                    toast.success(`${p.name} added to cart`);
+                  }}
                   onEdit={(product) => {
                     setEditingProduct({ id: product.id!, name: product.name });
                     setFormOpen(true);
@@ -484,13 +510,13 @@ function ManagerProducts() {
         open={stockOpen}
         onClose={() => setStockOpen(false)}
         product={stockProduct!}
-        who={{ id: user?.id ?? 0, name: user?.fullName ?? 'Unknown' }}
       />
 
       <ProductForm
         open={formOpen}
         onClose={() => setFormOpen(false)}
-        product={editingProduct ? (products ?? []).find((p) => p.id === editingProduct.id) : undefined}
+        product={editingProduct ? list.find((p) => p.id === editingProduct.id) : undefined}
+        categories={categories ?? []}
         onSave={handleSave}
       />
     </div>

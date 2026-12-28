@@ -1,10 +1,19 @@
 import { useMemo, useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { Phone, Plus, Repeat, Star, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
-import { db } from '../../lib/db';
-import { money, todayISO, normalizeGhPhone } from '../../lib/utils';
+import { money, normalizeGhPhone } from '../../lib/utils';
 import { EmptyState, MetricCard, SearchInput } from '../../components/ui';
+import { useQuery, useMutation } from '../../lib/useQuery';
+
+interface Customer {
+  id: number;
+  name: string;
+  phone: string;
+  email: string | null;
+  totalSpend: number;
+  orderCount: number;
+  lastPurchase: string | null;
+}
 
 export default function Customers() {
   const [query, setQuery] = useState('');
@@ -23,25 +32,28 @@ export default function Customers() {
       setPhoneError('');
     }
   }
-  const customers = useLiveQuery(() => db.customers.orderBy('totalSpend').reverse().toArray(), []);
-  const orders = useLiveQuery(() => db.orders.toArray(), []);
+
+  const { data: customers, refetch: refetchCustomers } = useQuery<Customer[]>('/api/customers', [], 30000);
+  const list = customers ?? [];
 
   const metrics = useMemo(() => {
-    const list = customers ?? [];
     const spend = list.reduce((s, c) => s + c.totalSpend, 0);
     return {
       total: list.length,
       repeat: list.filter((c) => c.orderCount > 1).length,
-      aov: orders?.length ? (orders.filter((o) => o.status !== 'Refunded').reduce((s, o) => s + o.totalAmount, 0) / Math.max(1, orders.length)) : 0,
+      aov: list.length ? spend / list.length : 0,
       spend,
     };
-  }, [customers, orders]);
+  }, [list]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return customers ?? [];
-    return (customers ?? []).filter((c) => `${c.name} ${c.phone}`.toLowerCase().includes(q));
-  }, [customers, query]);
+    if (!q) return list;
+    return list.filter((c) => `${c.name} ${c.phone}`.toLowerCase().includes(q));
+  }, [list, query]);
+
+  const { run: addCustomerRun } = useMutation();
+  const { run: deleteCustomerRun } = useMutation();
 
   async function addCustomer(e: React.FormEvent) {
     e.preventDefault();
@@ -58,17 +70,23 @@ export default function Customers() {
       toast.error('Invalid Ghana phone number. Use +233 24 123 4567.');
       return;
     }
-    await db.customers.add({
-      name: name.trim(),
-      phone: normalized,
-      totalSpend: 0,
-      orderCount: 0,
-      createdAt: todayISO(),
-    });
-    setName('');
-    setPhone('');
-    setPhoneError('');
-    toast.success('Customer added');
+    const res = await addCustomerRun('/api/customers', { name: name.trim(), phone: normalized });
+    if (res) {
+      setName('');
+      setPhone('');
+      setPhoneError('');
+      toast.success('Customer added');
+      void refetchCustomers();
+    }
+  }
+
+  async function deleteCustomer(id: number) {
+    if (!window.confirm('Delete this customer? Orders will keep their name.')) return;
+    const res = await deleteCustomerRun(`/api/customers/${id}`, undefined, 'DELETE');
+    if (res) {
+      toast.success('Customer deleted');
+      void refetchCustomers();
+    }
   }
 
   return (
@@ -81,7 +99,7 @@ export default function Customers() {
       <div className="mt-4 grid grid-cols-2 gap-4 lg:grid-cols-4">
         <MetricCard label="Total Customers" value={String(metrics.total)} sub="In directory" icon={<Phone size={16} />} tint="bg-blue-50 text-blue-600" />
         <MetricCard label="Repeat Buyers" value={String(metrics.repeat)} sub="2+ purchases" icon={<Repeat size={16} />} tint="bg-violet-50 text-violet-600" />
-        <MetricCard label="Avg. Order Value" value={money(metrics.aov)} sub="Across all orders" icon={<Star size={16} />} tint="bg-brand-50 text-brand-600" />
+        <MetricCard label="Avg. Order Value" value={money(metrics.aov)} sub="Across all customers" icon={<Star size={16} />} tint="bg-brand-50 text-brand-600" />
         <MetricCard label="Lifetime Spend" value={money(metrics.spend)} sub="Tracked customers" icon={<Star size={16} />} tint="bg-green-50 text-green-600" />
       </div>
 
@@ -116,7 +134,7 @@ export default function Customers() {
                 <div className="grid h-11 w-11 place-items-center rounded-full bg-ink text-sm font-bold text-white">
                   {c.name.split(' ').map((p) => p[0]).slice(0, 2).join('').toUpperCase()}
                 </div>
-                <button onClick={() => void db.customers.delete(c.id!)} title="Delete" className="grid h-8 w-8 place-items-center rounded-full bg-[#F9FAFB] text-faint hover:text-red-500">
+                <button onClick={() => void deleteCustomer(c.id)} title="Delete" className="grid h-8 w-8 place-items-center rounded-full bg-[#F9FAFB] text-faint hover:text-red-500">
                   <Trash2 size={13} />
                 </button>
               </div>

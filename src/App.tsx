@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
-import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { Toaster, toast } from 'sonner';
+import { useEffect } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import { toast } from 'sonner';
 import { Protected, Shell } from './components/Layout';
 import Login from './features/auth/Login';
 import Products from './features/products/Products';
@@ -11,25 +11,61 @@ import Customers from './features/customers/Customers';
 import Analytics from './features/analytics/Analytics';
 import Settings from './features/settings/Settings';
 import ImageAudit from './features/images/ImageAudit';
-import { ensureSeeded } from './lib/seed';
+import Debts from './features/shop/Debts';
+import Onboarding from './features/onboarding/Onboarding';
 import { AuthProvider, useAuth } from './store/AuthContext';
+import { ConfigProvider, useConfig } from './store/ConfigContext';
+import { CartProvider } from './store/CartContext';
+import { isManagement } from './lib/permissions';
 
 function HomeRedirect() {
   const { user } = useAuth();
-  return <Navigate to={user?.role === 'Manager' ? '/dashboard' : '/products'} replace />;
+  // Manager gets dashboard; Worker goes to products
+  return <Navigate to={isManagement(user?.role) ? '/dashboard' : '/products'} replace />;
+}
+
+function AppRoutes() {
+  const { needsSetup, reload } = useConfig();
+  const { refresh } = useAuth();
+  const navigate = useNavigate();
+
+  // Stay on the celebration screen until the Manager presses "Enter my system".
+  async function finish() {
+    await refresh();
+    await reload();
+    navigate('/', { replace: true });
+  }
+
+  return (
+    <Routes>
+      <Route path="/signup" element={needsSetup ? <Onboarding onDone={finish} /> : <Navigate to="/" replace />} />
+      <Route path="/login" element={needsSetup ? <Navigate to="/signup" replace /> : <Login />} />
+      <Route element={needsSetup ? <Navigate to="/signup" replace /> : <Protected />}>
+        <Route element={<CartProvider><Shell /></CartProvider>}>
+          <Route path="/" element={<HomeRedirect />} />
+          <Route path="/products" element={<Products />} />
+          <Route path="/cart" element={<CartPOS />} />
+          <Route path="/orders" element={<Orders />} />
+          <Route element={<Protected roles={['Manager']} />}>
+            <Route path="/dashboard" element={<Dashboard />} />
+            <Route path="/customers" element={<Customers />} />
+            <Route path="/debts" element={<Debts />} />
+            <Route path="/analytics" element={<Analytics />} />
+            <Route path="/settings" element={<Settings />} />
+            <Route path="/image-audit" element={<ImageAudit />} />
+          </Route>
+        </Route>
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Route>
+    </Routes>
+  );
 }
 
 export default function App() {
-  const [ready, setReady] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-
   useEffect(() => {
-    ensureSeeded()
-      .then(() => setReady(true))
-      .catch((e) => setErr(String(e)));
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker
-        .register('sw.js')
+        .register('/sw.js')
         .then((reg) => {
           reg.onupdatefound = () => {
             const installingWorker = reg.installing;
@@ -59,41 +95,13 @@ export default function App() {
     }
   }, []);
 
-  if (err) return <div className="grid h-screen place-items-center bg-canvas text-sm font-semibold text-red-500">{err}</div>;
-  if (!ready)
-    return (
-      <div className="grid h-screen place-items-center bg-canvas">
-        <div className="text-center">
-          <p className="text-xl font-extrabold text-ink">Sell<span className="text-brand-600">Pilot</span></p>
-          <p className="mt-1 text-sm text-muted">Loading offline database…</p>
-        </div>
-      </div>
-    );
-
   return (
-    <AuthProvider>
-      <HashRouter>
-        <Routes>
-          <Route path="/login" element={<Login />} />
-          <Route element={<Protected />}>
-            <Route element={<Shell />}>
-              <Route path="/" element={<HomeRedirect />} />
-              <Route path="/products" element={<Products />} />
-              <Route path="/cart" element={<CartPOS />} />
-              <Route path="/orders" element={<Orders />} />
-              <Route element={<Protected roles={['Manager']} />}>
-                <Route path="/dashboard" element={<Dashboard />} />
-                <Route path="/customers" element={<Customers />} />
-                <Route path="/analytics" element={<Analytics />} />
-                <Route path="/settings" element={<Settings />} />
-                <Route path="/image-audit" element={<ImageAudit />} />
-              </Route>
-            </Route>
-          </Route>
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </HashRouter>
-      <Toaster richColors position="top-right" toastOptions={{ style: { borderRadius: 14 } }} />
-    </AuthProvider>
+    <ConfigProvider>
+      <AuthProvider>
+        <BrowserRouter>
+          <AppRoutes />
+        </BrowserRouter>
+      </AuthProvider>
+    </ConfigProvider>
   );
 }

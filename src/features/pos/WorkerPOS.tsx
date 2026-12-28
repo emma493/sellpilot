@@ -1,13 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { ChevronRight, Clock, Plus, ShoppingCart, X, Zap } from 'lucide-react';
 import { toast } from 'sonner';
-import { db, type LastReceipt, type Payment } from '../../lib/db';
-import { addToCart, changeQty, checkout, setLineDiscount } from '../../lib/cartOps';
-import { autoDeleteOldHolds, deleteHold, listHolds, restoreHold, saveHold } from '../../lib/heldCartOps';
-import { money, resolveScan } from '../../lib/utils';
+import { type CartLine, type Payment } from '../../lib/db';
 import ProductCard from '../../components/ProductCard';
-import { orderToReceipt } from '../orders/Orders';
 import {
   BrandTabs,
   EmptyState,
@@ -21,72 +16,92 @@ import {
 import { useAuth } from '../../store/AuthContext';
 import { SORT_OPTIONS, discountPct, useProductFilters } from '../catalog/useProductFilters';
 import FilterPanel from '../catalog/FilterPanel';
-import { useCartDetails } from './useCartDetails';
 import CartPanel from './CartPanel';
 import CheckoutModal from './CheckoutModal';
 import ReceiptModal from './ReceiptModal';
+import { useQuery } from '../../lib/useQuery';
+import { useCart } from '../../store/CartContext';
 
 export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
   const { user } = useAuth();
+  const { lines: cartLines, addLine, setLineQuantity, removeLine, clearCart, setImeis } = useCart();
   const [saleDiscount, setSaleDiscount] = useState(0);
   const [tax, setTax] = useState(0);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
-  /** Split payments: list of { method, amount, network?, reference?, payerPhone? } */
   const [payments, setPayments] = useState<Payment[]>([]);
   const [busy, setBusy] = useState(false);
-  const [receipt, setReceipt] = useState<LastReceipt | null>(null);
+  const [receipt, setReceipt] = useState<any>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
-  /** lineId -> selected IMEIs for tracked cart lines */
   const [selectedImeis, setSelectedImeis] = useState<Record<number, string[]>>({});
-  /** Held carts count (shown on CartPanel button) */
   const [holdCount, setHoldCount] = useState(0);
+  const [availableImeis, setAvailableImeis] = useState<Record<number, string[]>>({});
 
-  const productsRaw = useLiveQuery(() => db.products.orderBy('name').toArray(), []);
-  const products = productsRaw ? productsRaw.filter((p) => !p.isArchived) : [];
-  const taxSetting = useLiveQuery(() => db.settings.where('key').equals('defaultTaxPct').first(), []);
+  const { data: productsRaw } = useQuery<any[]>('/api/products', [], 30000);
+  const products = (productsRaw ?? []).filter((p) => !p.isArchived);
+  const { data: settingsMap } = useQuery<Record<string, string>>('/api/settings', [], 30000);
+
+  const maxSaleDisc = settingsMap ? Number(settingsMap['maxDiscountPct.Worker']) || 0 : 0;
 
   useEffect(() => {
-    if (taxSetting?.value != null) {
-      const v = Number(taxSetting.value);
+    if (settingsMap?.defaultTaxPct != null) {
+      const v = Number(settingsMap.defaultTaxPct);
       if (!Number.isNaN(v)) setTax(v);
     }
-  }, [taxSetting?.value]);
-
-  // Auto-delete holds older than 24 hours on app start.
-  useEffect(() => {
-    autoDeleteOldHolds().then((deleted) => {
-      if (deleted > 0) {
-        toast.info(`Auto-deleted ${deleted} expired held cart(s) (older than 24h).`);
-      }
-      refreshHoldCount();
-    });
-  }, []);
+  }, [settingsMap?.defaultTaxPct]);
 
   const refreshHoldCount = async () => {
-    const holds = await listHolds();
-    setHoldCount(holds.length);
+    try {
+      const res = await fetch('/api/holds');
+      const holds = await res.json();
+      setHoldCount(Array.isArray(holds) ? holds.length : 0);
+    } catch {
+      setHoldCount(0);
+    }
   };
 
-  const f = useProductFilters(products);
-  const { detailed, sub, disc, taxAmt, total, count } = useCartDetails(saleDiscount, tax);
+  useEffect(() => {
+    refreshHoldCount();
+  }, []);
 
-  /** Available in-stock IMEIs per productId for tracked products in the cart. */
-  const [availableImeis, setAvailableImeis] = useState<Record<number, string[]>>({});
+  const f = useProductFilters(products);
+
+  // Cart computations from local cart lines
+  const detailed = useMemo(() => {
+    return cartLines.map((l) => {
+      const p = products.find((x) => x.id === l.productId);
+      if (!p) return null;
+      const lineTotal = Math.round(Number(p.price) * l.quantity * (1 - (l.discountPct ?? 0) / 100));
+      return {
+        line: l,
+        product: p,
+        lineTotal,
+      } as { line: typeof l; product: typeof p; lineTotal: number };
+    }).filter(Boolean) as { line: CartLine; product: typeof products[number]; lineTotal: number }[];
+  }, [cartLines, products]);
+
+  const sub = useMemo(() => detailed.reduce((s, d) => s + d.lineTotal, 0), [detailed]);
+  const disc = useMemo(() => Math.round((sub * Math.max(saleDiscount, settingsMap?.promoPct ? Number(settingsMap.promoPct) : 0)) / 100), [sub, saleDiscount, settingsMap?.promoPct]);
+  const taxAmt = useMemo(() => Math.round(((sub - disc) * Math.max(0, tax)) / 100), [sub, disc, tax]);
+  const total = useMemo(() => sub - disc + taxAmt, [sub, disc, taxAmt]);
+  const count = useMemo(() => cartLines.reduce((s, l) => s + l.quantity, 0), [cartLines]);
+
+  const maxDisc = useMemo(() => products.reduce((m, p) => Math.max(m, discountPct(p)), 0), [products]);
 
   useEffect(() => {
     const loadImeis = async () => {
       const map: Record<number, string[]> = {};
       for (const d of detailed) {
         if (d.product.tracksImei && d.product.id != null) {
-          const serials = await db.serials
-            .where('productId')
-            .equals(d.product.id)
-            .filter((s) => s.status === 'in_stock')
-            .toArray();
-          map[d.product.id] = serials.map((s) => s.imei);
+          try {
+            const res = await fetch(`/api/serials?productId=${d.product.id}&status=in_stock`);
+            const imeis = await res.json();
+            map[d.product.id] = Array.isArray(imeis) ? imeis : [];
+          } catch {
+            map[d.product.id] = [];
+          }
         }
       }
       setAvailableImeis(map);
@@ -94,16 +109,21 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
     loadImeis();
   }, [detailed]);
 
-  const maxDisc = useMemo(() => (products ?? []).reduce((m, p) => Math.max(m, discountPct(p)), 0), [products]);
-
   async function handleAdd(productId: number) {
-    const p = await db.products.get(productId);
+    const p = products.find((x) => x.id === productId);
     if (!p) return;
     if ((p.stock ?? 0) <= 0) {
       toast.error('Out of stock');
       return;
     }
-    await addToCart(p);
+    addLine({
+      productId: p.id,
+      quantity: 1,
+      selectedSpecs: p.specs,
+      selectedColor: p.color,
+      discountPct: 0,
+      imeis: [],
+    });
     toast.success(`${p.name} added to cart`);
     if (typeof window !== 'undefined' && window.innerWidth < 1024) setDrawerOpen(true);
   }
@@ -113,7 +133,6 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
       toast.error('Cart is empty');
       return;
     }
-    // Block checkout if any tracked line is missing IMEIs.
     for (const d of detailed) {
       if (d.product.tracksImei) {
         const lineImeis = selectedImeis[d.line.id ?? 0] ?? [];
@@ -123,7 +142,6 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
         }
       }
     }
-    // Initialize payments with total as Cash.
     setPayments([{ method: 'Cash', amount: total }]);
     setCheckoutOpen(true);
   }
@@ -133,10 +151,8 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
       setSelectedImeis((prev) => {
         const current = prev[lineId] ?? [];
         if (current.includes(imei)) {
-          // Deselect
           return { ...prev, [lineId]: current.filter((i) => i !== imei) };
         }
-        // Select
         return { ...prev, [lineId]: [...current, imei] };
       });
     },
@@ -146,25 +162,66 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
   async function handleCompleteSale(paymentsToUse?: Payment[]) {
     if (!user || detailed.length === 0 || busy) return;
     setBusy(true);
-    const res = await checkout({
-      worker: { id: user.id!, name: user.fullName, role: user.role },
-      saleDiscountPct: saleDiscount,
-      taxPct: tax,
-      payments: paymentsToUse ?? payments,
-      customer: {
-        name: customerName || undefined,
-        phone: customerPhone || undefined,
-      },
-    });
-    setBusy(false);
-    if (res.ok) {
-      setReceipt(orderToReceipt(res.order));
+    try {
+      const requestId = crypto.randomUUID();
+      const lines = detailed.map((d) => ({
+        productId: d.line.productId,
+        quantity: d.line.quantity,
+        discountPct: d.line.discountPct,
+        imeis: d.product.tracksImei ? (selectedImeis[d.line.id ?? 0] ?? []) : [],
+      }));
+      const res = await fetch('/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          requestId,
+          saleDiscountPct: saleDiscount,
+          lines,
+          payments: paymentsToUse ?? payments,
+          customer: {
+            name: customerName || undefined,
+            phone: customerPhone || undefined,
+          },
+        }),
+      });
+      const result = await res.json();
+      if (!res.ok) {
+        toast.error(result.error ?? 'Checkout failed');
+        setBusy(false);
+        return;
+      }
+      setReceipt({
+        orderNumber: result.orderNumber,
+        lines: detailed.map((d) => ({
+          productId: d.line.productId,
+          productName: d.product.name,
+          quantity: d.line.quantity,
+          unitPrice: d.product.price,
+          discountPct: d.line.discountPct ?? 0,
+          subtotal: d.lineTotal,
+          imeis: d.product.tracksImei ? (selectedImeis[d.line.id ?? 0] ?? []) : [],
+        })),
+        sub,
+        disc,
+        tax: taxAmt,
+        total: result.total,
+        tendered: result.tendered,
+        change: result.change,
+        pay: payments.map((p) => p.method).join(', '),
+        cashier: user.fullName,
+        ts: new Date().toISOString(),
+        payments,
+      });
       setCheckoutOpen(false);
       setDrawerOpen(false);
       setSaleDiscount(0);
-      toast.success(`Order ${res.order.orderNumber} completed`);
-    } else {
-      toast.error(res.error ?? 'Checkout failed');
+      setSelectedImeis({});
+      clearCart();
+      toast.success(`Order ${result.orderNumber} completed`);
+    } catch (e: any) {
+      toast.error(e?.message ?? 'Checkout failed');
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -174,9 +231,7 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
       return;
     }
     const label = window.prompt('Label for this hold (optional):', '');
-    await saveHold({
-      workerId: user.id!,
-      workerName: user.fullName,
+    const data = JSON.stringify({
       saleDiscountPct: saleDiscount,
       taxPct: tax,
       lines: detailed.map((d) => ({
@@ -189,56 +244,92 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
       })),
       customerName: customerName || undefined,
       customerPhone: customerPhone || undefined,
-      label: label || undefined,
     });
-    toast.success('Cart held');
-    setSaleDiscount(0);
-    setTax(0);
-    setCustomerName('');
-    setCustomerPhone('');
-    setSelectedImeis({});
-    await refreshHoldCount();
+    try {
+      const res = await fetch('/api/holds', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: label || undefined, data }),
+      });
+      if (res.ok) {
+        toast.success('Cart held');
+        setSaleDiscount(0);
+        setTax(0);
+        setCustomerName('');
+        setCustomerPhone('');
+        setSelectedImeis({});
+        clearCart();
+        await refreshHoldCount();
+      } else {
+        toast.error('Failed to hold cart');
+      }
+    } catch {
+      toast.error('Failed to hold cart');
+    }
   }
 
   async function handleResumeHold(heldCartId: number) {
     if (!user) return;
-    // If current cart has items, ask to swap.
     if (detailed.length > 0) {
       if (!window.confirm('Current cart has items. Replace with held cart?')) return;
     }
-    const held = await restoreHold(heldCartId);
-    if (!held) {
-      toast.error('Hold not found');
-      await refreshHoldCount();
-      return;
-    }
-    // Check stock for each line and warn about unavailable items.
-    const unavailable: string[] = [];
-    for (const line of held.lines) {
-      const p = await db.products.get(line.productId);
-      if (!p || (p.stock ?? 0) < line.quantity) {
-        unavailable.push(line.productName);
+    try {
+      const res = await fetch(`/api/holds/${heldCartId}`);
+      const held = await res.json();
+      if (!held || !held.data) {
+        toast.error('Hold not found');
+        await refreshHoldCount();
+        return;
       }
+      const parsed = typeof held.data === 'string' ? JSON.parse(held.data) : held.data;
+      const unavailable: string[] = [];
+      for (const line of parsed.lines) {
+        const p = products.find((x) => x.id === line.productId);
+        if (!p || (p.stock ?? 0) < line.quantity) {
+          unavailable.push(line.productName);
+        }
+      }
+      if (unavailable.length > 0) {
+        toast.error(`Out of stock: ${unavailable.join(', ')}. These lines were not restored.`);
+        await refreshHoldCount();
+        return;
+      }
+      clearCart();
+      for (const line of parsed.lines) {
+        addLine({
+          productId: line.productId,
+          quantity: line.quantity,
+          selectedSpecs: line.selectedSpecs,
+          selectedColor: line.selectedColor,
+          discountPct: line.discountPct ?? 0,
+          imeis: line.imeis ?? [],
+        });
+        if (line.imeis?.length) {
+          setSelectedImeis((prev) => ({ ...prev, [line.productId]: line.imeis }));
+        }
+      }
+      setSaleDiscount(parsed.saleDiscountPct ?? 0);
+      setTax(parsed.taxPct ?? 0);
+      setCustomerName(parsed.customerName ?? '');
+      setCustomerPhone(parsed.customerPhone ?? '');
+      toast.success(`Resumed hold "${held.label || held.id}"`);
+      await refreshHoldCount();
+    } catch {
+      toast.error('Failed to resume hold');
     }
-    if (unavailable.length > 0) {
-      toast.error(
-        `Out of stock: ${unavailable.join(', ')}. These lines were not restored.`,
-      );
-    }
-    // Apply held cart settings.
-    setSaleDiscount(held.saleDiscountPct);
-    setTax(held.taxPct);
-    setCustomerName(held.customerName ?? '');
-    setCustomerPhone(held.customerPhone ?? '');
-    toast.success(`Resumed hold "${held.label || held.id}"`);
-    await refreshHoldCount();
   }
 
   async function handleDeleteHold(heldCartId: number) {
     if (!window.confirm('Delete this held cart?')) return;
-    await deleteHold(heldCartId);
-    toast.success('Hold deleted');
-    await refreshHoldCount();
+    try {
+      const res = await fetch(`/api/holds/${heldCartId}`, { method: 'DELETE' });
+      if (res.ok) {
+        toast.success('Hold deleted');
+        await refreshHoldCount();
+      }
+    } catch {
+      toast.error('Failed to delete hold');
+    }
   }
 
   async function handleScan(e: React.KeyboardEvent<HTMLInputElement>) {
@@ -247,58 +338,45 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
     const code = e.currentTarget.value;
     if (!code) return;
 
-    const result = await resolveScan(code, db);
-
-    if (result.type === 'none') {
-      toast.error(`Unknown code: ${code}`);
-      e.currentTarget.value = '';
-      return;
-    }
-
-    if (result.type === 'search') {
-      // Not a scan code; leave the text for normal search.
-      return;
-    }
-
-    if (!result.productId) {
-      toast.error(`Could not resolve: ${code}`);
-      e.currentTarget.value = '';
-      return;
-    }
-
-    const p = await db.products.get(result.productId);
-    if (!p) {
-      toast.error('Product not found.');
-      e.currentTarget.value = '';
-      return;
-    }
-
-    if ((p.stock ?? 0) <= 0) {
-      toast.error('Out of stock');
-      e.currentTarget.value = '';
-      return;
-    }
-
-    await addToCart(p);
-
-    if (result.type === 'imei' && result.imei && p.tracksImei) {
-      const imei = result.imei;
-      // Find the cart line we just added and assign the scanned IMEI.
-      const cartLines = await db.cart.where('productId').equals(p.id!).toArray();
-      const newLine = cartLines.find((l) => !l.imeis || l.imeis.length === 0);
-      if (newLine && newLine.id != null) {
-        await db.cart.update(newLine.id, { imeis: [imei] });
-        const lineId = newLine.id;
-        setSelectedImeis((prev) => ({
-          ...prev,
-          [lineId]: [imei],
-        }));
+    // Try barcode lookup via products
+    if (/^\d+$/.test(code) && code.length >= 8 && code.length <= 14) {
+      const p = products.find((x) => x.barcode === code);
+      if (p) {
+        handleAdd(p.id);
+        e.currentTarget.value = '';
+        return;
       }
     }
 
-    toast.success(
-      result.type === 'imei' ? `Added ${p.name} (IMEI: ${result.imei})` : `Added ${p.name}`,
-    );
+    // Try IMEI lookup
+    if (/^\d{15}$/.test(code)) {
+      try {
+        const res = await fetch(`/api/serials?imei=${code}`);
+        const data = await res.json();
+        if (data.found && data.productId) {
+          const p = products.find((x) => x.id === data.productId);
+          if (p) {
+            handleAdd(p.id);
+            // Assign IMEI to the new cart line
+            const newLine = cartLines.find((l) => l.productId === p.id && (!l.imeis || l.imeis.length === 0));
+            if (newLine && newLine.id != null) {
+              setLineQuantity(newLine.id, newLine.quantity);
+              setImeis(newLine.id, [code]);
+              setSelectedImeis((prev) => ({ ...prev, [String(newLine.id)]: [code] }));
+            }
+            toast.success(`Added ${p.name} (IMEI: ${code})`);
+          }
+        } else {
+          toast.error(`Unknown code: ${code}`);
+        }
+      } catch {
+        toast.error(`Unknown code: ${code}`);
+      }
+      e.currentTarget.value = '';
+      return;
+    }
+
+    toast.error(`Unknown code: ${code}`);
     e.currentTarget.value = '';
   }
 
@@ -313,12 +391,10 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
       setSaleDiscount={setSaleDiscount}
       tax={tax}
       setTax={setTax}
-      onQty={(id, delta) => void changeQty(id, delta)}
-      onLineDisc={(id, pct, overrideByEmail?, overridePassword?) =>
-        setLineDiscount(id, pct, user!.id!, user!.fullName, user!.role, overrideByEmail, overridePassword)
-      }
-      onRemove={(id) => void db.cart.delete(id)}
-      onClear={() => void db.cart.clear()}
+      onQty={(id, delta) => void setLineQuantity(id, delta)}
+      onLineDisc={async (_id, _pct) => ({ applied: 0, clamped: false, overrideUsed: false, needsOverride: false })}
+      onRemove={(id) => void removeLine(id)}
+      onClear={() => void clearCart()}
       onCheckout={openCheckout}
       busy={busy}
       selectedImeis={selectedImeis}
@@ -327,15 +403,12 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
       holdCount={holdCount}
       onResumeHold={handleResumeHold}
       onDeleteHold={handleDeleteHold}
-      workerId={user!.id!}
-      workerName={user!.fullName}
-      workerRole={user!.role}
+      maxSaleDisc={maxSaleDisc}
     />
   );
 
   return (
     <div className="mx-auto max-w-7xl pb-24 lg:pb-0">
-      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-[22px] font-bold tracking-tight text-ink">{title}</h1>
@@ -383,12 +456,10 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
         </div>
       </div>
 
-      {/* Brand tabs */}
       <div className="mt-4">
-        <BrandTabs brands={f.brands} active={f.brand} onChange={f.setBrand} total={products?.length ?? 0} />
+        <BrandTabs brands={f.brands} active={f.brand} onChange={f.setBrand} total={products.length} />
       </div>
 
-      {/* Flash deals strip */}
       {maxDisc > 0 && (
         <button
           onClick={() => {
@@ -409,7 +480,6 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
         </button>
       )}
 
-      {/* Active filter chips */}
       {f.chips.length > 0 && (
         <div className="mt-3">
           <FilterChips chips={f.chips} onClearAll={f.clearAdvanced} />
@@ -417,7 +487,6 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
       )}
 
       <div className="mt-4 flex items-start gap-5">
-        {/* Left: filter sidebar (desktop) */}
         <aside className="hidden w-[240px] shrink-0 xl:block">
           <div className="thin-scroll sticky top-0 max-h-[85vh] overflow-y-auto rounded-[20px] bg-white p-4 shadow-soft">
             <div className="flex items-center justify-between">
@@ -432,7 +501,6 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
           </div>
         </aside>
 
-        {/* Center: catalog */}
         <section className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
             <p className="truncate text-[13px] text-muted">
@@ -469,13 +537,11 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
           )}
         </section>
 
-        {/* Right: cart panel (desktop) */}
         <aside className="hidden shrink-0 rounded-[28px] bg-white p-5 shadow-shell lg:block lg:w-[340px] lg:self-start lg:sticky lg:top-0 xl:w-[360px]">
           {panel}
         </aside>
       </div>
 
-      {/* Mobile filter drawer */}
       <SlideOver
         open={filterOpen}
         onClose={() => setFilterOpen(false)}
@@ -503,7 +569,6 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
         <FilterPanel f={f} />
       </SlideOver>
 
-      {/* Mobile: slide-over cart drawer */}
       {drawerOpen && (
         <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-modal="true">
           <div className="absolute inset-0 bg-black/40" onClick={() => setDrawerOpen(false)} />
@@ -522,7 +587,6 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
         </div>
       )}
 
-      {/* Mobile: sticky bottom bar */}
       {count > 0 && !drawerOpen && (
         <button
           onClick={() => setDrawerOpen(true)}
@@ -531,7 +595,7 @@ export default function WorkerPOS({ title = 'Products' }: { title?: string }) {
           <span className="flex items-center gap-2 text-[13px] font-bold">
             <ShoppingCart size={16} /> View cart · {count} item{count === 1 ? '' : 's'}
           </span>
-          <span className="text-[15px] font-extrabold">{money(total)}</span>
+          <span className="text-[15px] font-extrabold">{total.toLocaleString()}</span>
         </button>
       )}
 

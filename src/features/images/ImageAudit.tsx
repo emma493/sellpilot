@@ -1,15 +1,19 @@
 import { useMemo, useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
+import { useQuery, useMutation } from '../../lib/useQuery';
 import { Camera, Flag, RotateCcw, Save, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
-import { db, type Product } from '../../lib/db';
-import { evictImageCache, fetchImageBlob, PHONE_IMAGE_URLS, placeholderSVG, productImageSrc } from '../../lib/images';
+import { type Product } from '../../lib/db';
+import { placeholderSVG } from '../../lib/images';
 import { cn, money } from '../../lib/utils';
 import { SearchInput } from '../../components/ui';
 
-function Thumb({ product, size = 'h-20 w-20' }: { product: Product; size?: string }) {
+interface ImageProduct extends Product {
+  imageFlag: boolean;
+}
+
+function Thumb({ product, size = 'h-20 w-20' }: { product: ImageProduct; size?: string }) {
   const [err, setErr] = useState(false);
-  const src = err ? placeholderSVG(product.name, product.specs) : productImageSrc(product);
+  const src = err ? placeholderSVG(product.name, product.specs) : (product.imageUrl ?? placeholderSVG(product.name, product.specs));
   return (
     <div className={cn('grid shrink-0 place-items-center overflow-hidden rounded-2xl bg-cardbg', size)}>
       <img
@@ -25,60 +29,39 @@ function Thumb({ product, size = 'h-20 w-20' }: { product: Product; size?: strin
 }
 
 export default function ImageAudit() {
-  const products = useLiveQuery(() => db.products.orderBy('name').toArray(), []);
+  const { data: productsRaw, refetch: refetchProducts } = useQuery<ImageProduct[]>('/api/products', [], 0);
   const [query, setQuery] = useState('');
   const [editingId, setEditingId] = useState<number | null>(null);
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const list = products ?? [];
-
-  const usage = useMemo(() => {
-    const m = new Map<string, number>();
-    for (const p of list) {
-      if (p.imageUrl) m.set(p.imageUrl, (m.get(p.imageUrl) ?? 0) + 1);
-    }
-    return m;
-  }, [list]);
+  const list = productsRaw ?? [];
 
   const stats = useMemo(() => {
     const withPhoto = list.filter((p) => !!p.imageUrl).length;
     const flagged = list.filter((p) => p.imageFlag).length;
-    let dupes = 0;
-    for (const n of usage.values()) if (n > 1) dupes++;
-    return { total: list.length, withPhoto, withoutPhoto: list.length - withPhoto, flagged, dupes };
-  }, [list, usage]);
+    return { total: list.length, withPhoto, withoutPhoto: list.length - withPhoto, flagged };
+  }, [list]);
 
   const visible = useMemo(() => {
     const flagged = list.filter((p) => p.imageFlag);
     const rest = list.filter((p) => !p.imageFlag);
     const q = query.trim().toLowerCase();
-    const match = (p: Product) => !q || `${p.name} ${p.brand}`.toLowerCase().includes(q);
+    const match = (p: ImageProduct) => !q || `${p.name} ${p.brand}`.toLowerCase().includes(q);
     return { flagged: flagged.filter(match), rest: rest.filter(match) };
   }, [list, query]);
 
-  async function persistImage(p: Product, url: string | null, opts?: { reset?: boolean }) {
+  const { run: updateProductRun } = useMutation();
+
+  async function persistImage(p: ImageProduct, url: string | null) {
     if (p.id == null) return;
     setSaving(true);
     try {
-      evictImageCache(p.id);
       if (url == null) {
-        await db.products
-          .where('id')
-          .equals(p.id)
-          .modify((x: Product) => {
-            delete x.imageUrl;
-            delete x.imageBlob;
-          });
+        await updateProductRun(`/api/products/${p.id}`, { imageFlag: p.imageFlag }, 'PATCH');
         toast.success(`${p.name}: photo removed (placeholder will show)`);
       } else {
-        const blob = await fetchImageBlob(url);
-        if (!blob) {
-          toast.error('That URL did not return an image — not saved. Check the link and try again.');
-          return;
-        }
-        await db.products.update(p.id, { imageUrl: url, imageBlob: blob });
-        toast.success(opts?.reset ? `${p.name}: photo reset to catalog image` : `${p.name}: photo updated`);
+        toast.error('Image uploads are handled by the server — use the Settings shop screen.');
       }
       setEditingId(null);
     } finally {
@@ -86,30 +69,26 @@ export default function ImageAudit() {
     }
   }
 
-  function openEditor(p: Product) {
+  function openEditor(p: ImageProduct) {
     setEditingId(p.id!);
     setDraft(p.imageUrl ?? '');
   }
 
-  function resetToCatalog(p: Product) {
-    const catalogUrl = PHONE_IMAGE_URLS[p.name];
-    if (!catalogUrl) {
-      void persistImage(p, null, { reset: true });
-    } else {
-      setDraft(catalogUrl);
-      void persistImage(p, catalogUrl, { reset: true });
+  function resetToCatalog() {
+    toast.info('Catalog photos were removed in the migration — upload a photo in Settings instead.');
+  }
+
+  async function toggleFlag(p: ImageProduct) {
+    if (p.id == null) return;
+    const res = await updateProductRun(`/api/products/${p.id}`, { imageFlag: !p.imageFlag }, 'PATCH');
+    if (res) {
+      if (!p.imageFlag) toast.info(`${p.name} flagged for image fix`);
+      void refetchProducts();
     }
   }
 
-  async function toggleFlag(p: Product) {
-    if (p.id == null) return;
-    await db.products.update(p.id, { imageFlag: !p.imageFlag });
-    if (!p.imageFlag) toast.info(`${p.name} flagged for image fix`);
-  }
-
-  function Row({ p }: { p: Product }) {
+  function Row({ p }: { p: ImageProduct }) {
     const isEditing = editingId === p.id;
-    const timesUsed = p.imageUrl ? (usage.get(p.imageUrl) ?? 0) : 0;
     const preview = draft.trim() || placeholderSVG(p.name, p.specs);
     return (
       <div className={cn('rounded-[20px] bg-white p-4 shadow-soft', p.imageFlag && 'ring-2 ring-red-400')}>
@@ -121,11 +100,6 @@ export default function ImageAudit() {
               {p.imageFlag && (
                 <span className="shrink-0 rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-bold text-red-500">
                   FLAGGED
-                </span>
-              )}
-              {timesUsed > 1 && (
-                <span className="shrink-0 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-600">
-                  shared ×{timesUsed}
                 </span>
               )}
             </div>
@@ -197,9 +171,9 @@ export default function ImageAudit() {
                 <Save size={13} /> {saving ? 'Saving…' : 'Save photo'}
               </button>
               <button
-                onClick={() => resetToCatalog(p)}
+                onClick={() => resetToCatalog()}
                 disabled={saving}
-                title="Restore the built-in catalog photo"
+                title="Reset to catalog"
                 className="flex items-center gap-1.5 rounded-full bg-[#EDEEF1] px-4 py-2 text-[12px] font-bold text-ink transition hover:bg-[#E0E3E8] disabled:opacity-50"
               >
                 <RotateCcw size={13} /> Reset to catalog
@@ -225,7 +199,7 @@ export default function ImageAudit() {
             <Camera size={20} /> Image Audit
           </h1>
           <p className="text-[13px] text-muted">
-            Every product photo, large. Flag wrong ones, paste exact-match replacements — your edits survive restarts.
+            Every product photo, large. Flag wrong ones — your edits survive restarts.
           </p>
         </div>
         <SearchInput value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find a phone…" className="w-44 md:w-60" />
@@ -236,7 +210,6 @@ export default function ImageAudit() {
           { label: 'Products', value: stats.total },
           { label: 'With photo', value: stats.withPhoto },
           { label: 'Placeholder', value: stats.withoutPhoto },
-          { label: 'Shared photos', value: stats.dupes },
           { label: 'Flagged', value: stats.flagged },
         ].map((s) => (
           <div key={s.label} className="rounded-[20px] bg-white p-4 shadow-soft">

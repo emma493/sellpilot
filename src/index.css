@@ -4,6 +4,16 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Default palette until the shop's colour loads. */
+:root {
+  --brand-50: 239 246 255; --brand-100: 219 234 254; --brand-200: 191 219 254;
+  --brand-500: 59 130 246; --brand-600: 37 99 235; --brand-700: 29 78 216;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition: none !important; }
+}
+
 html, body, #root {
   height: 100%;
 }

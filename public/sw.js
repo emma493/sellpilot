@@ -1,4 +1,4 @@
-/* SellPilot offline shell cache.
+/* Shop System offline shell cache.
  *
  * Cache strategies:
  *  - Navigations (request.mode === 'navigate'): network first, fall back to
@@ -8,7 +8,7 @@
  *  - Everything else: stale-while-revalidate — serve cached copy now, refresh
  *    in the background.
  */
-const CACHE = 'sellpilot-v2';
+const CACHE = 'shop-v4';
 const CORE = ['index.html', 'manifest.webmanifest'];
 
 function isNavigation(request) {
@@ -94,6 +94,8 @@ self.addEventListener('message', (event) => {
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
+  // Never cache /api/ — private data must not be stored on shared devices.
+  if (new URL(request.url).pathname.startsWith('/api/')) return;
   // Never cache phone CDN images or fonts — they live in IndexedDB via the app layer.
   if (/images\.unsplash\.com|fonts\.g/.test(request.url)) return;
 
